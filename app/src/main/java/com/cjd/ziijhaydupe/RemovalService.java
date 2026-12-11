@@ -132,18 +132,42 @@ public class RemovalService extends Service {
 
     private void runRemoval() {
         RemovalState state = RemovalState.get();
+        // Re-check every marked file (and the copy that stays)
+        // right before deleting anything. Scan results can be
+        // old: a marked file may have been replaced with new
+        // content, or the staying copy deleted elsewhere.
+        // Anything that no longer matches the scan is left
+        // alone and counted as not removed.
+        state.phase = "Checking copies again\u2026";
+        publishProgress(true);
+        java.util.Set<String> verified = verifyMarked(state);
         List<DupeEngine.FileItem> pathItems = new ArrayList<>();
         List<DupeEngine.FileItem> safItems = new ArrayList<>();
         List<DupeEngine.FileItem> mediaItems = new ArrayList<>();
+        int base = 0;
         for (DupeEngine.FileItem f : state.marked) {
+            if (!verified.contains(f.uriString)) {
+                if (state.cancelRequested) state.cancelledCount++;
+                else state.failedCount++;
+                base++;
+                continue;
+            }
             if (f.fromPath) pathItems.add(f);
             else if (f.fromSaf) safItems.add(f);
             else mediaItems.add(f);
         }
+        state.done = base;
+        state.phase = "Removing\u2026";
+        publishProgress(true);
         // Android 11+ media goes through one system trash/delete
         // consent, launched by the activity after this stage.
         boolean mediaNeedsConsent = Build.VERSION.SDK_INT >= 30
                 && !mediaItems.isEmpty();
+        if (mediaNeedsConsent) {
+            for (DupeEngine.FileItem f : mediaItems) {
+                state.verifiedMedia.add(f.uriString);
+            }
+        }
 
         // Shizuku/Root paths, in chunks so freed space and the
         // count keep moving and Cancel lands between chunks.
@@ -153,7 +177,6 @@ public class RemovalService extends Service {
             byPath.put(f.uriString, f);
             paths.add(f.uriString);
         }
-        int base = 0;
         for (int i = 0; i < paths.size(); i += PATH_CHUNK) {
             List<String> chunk = paths.subList(i,
                     Math.min(paths.size(), i + PATH_CHUNK));
@@ -161,6 +184,7 @@ public class RemovalService extends Service {
                 state.cancelledCount += paths.size() - i;
                 state.done = base + (paths.size() - i);
                 publishProgress(true);
+                base += paths.size() - i;
                 break;
             }
             final int chunkBase = base;
@@ -195,7 +219,7 @@ public class RemovalService extends Service {
             }
         });
 
-        // Android 8–10 media: direct delete, batched.
+        // Android 8\u201310 media: direct delete, batched.
         if (!mediaNeedsConsent) {
             removeLoop(state, mediaItems, base, f -> {
                 try {
@@ -208,6 +232,76 @@ public class RemovalService extends Service {
         }
         // Deferred media stays uncounted until the consent
         // result; done/total already include it in total.
+    }
+
+    /**
+     * Uris of marked files that still match the scan: same
+     * size, same content hash when one was recorded, and the
+     * staying copy still present with matching size/hash.
+     */
+    private java.util.Set<String> verifyMarked(RemovalState state) {
+        java.util.Set<String> ok = new java.util.HashSet<>();
+        // Unique files to check: marked + their survivors.
+        Map<String, DupeEngine.FileItem> toCheck = new HashMap<>();
+        for (DupeEngine.FileItem f : state.marked) {
+            toCheck.put(f.uriString, f);
+            DupeEngine.FileItem s = state.survivors.get(f.uriString);
+            if (s != null) toCheck.put(s.uriString, s);
+        }
+        Map<String, Boolean> fileOk = new HashMap<>();
+        List<DupeEngine.FileItem> pathFiles = new ArrayList<>();
+        List<DupeEngine.FileItem> uriFiles = new ArrayList<>();
+        for (DupeEngine.FileItem f : toCheck.values()) {
+            if (f.fromPath) pathFiles.add(f);
+            else uriFiles.add(f);
+        }
+        if (!pathFiles.isEmpty()) {
+            List<String> paths = new ArrayList<>();
+            List<DupeEngine.FileItem> copies = new ArrayList<>();
+            for (DupeEngine.FileItem f : pathFiles) {
+                paths.add(f.uriString);
+                DupeEngine.FileItem copy = new DupeEngine.FileItem(
+                        f.name, f.uriString, f.folder, f.size,
+                        f.modified, f.fromSaf, true, f.identity);
+                copies.add(copy);
+            }
+            Map<String, Long> sizes =
+                    PrivShell.fileSizes(this, state.mode, paths);
+            PrivShell.hashPaths(this, state.mode, copies, null);
+            for (int i = 0; i < pathFiles.size(); i++) {
+                DupeEngine.FileItem f = pathFiles.get(i);
+                Long sz = sizes.get(f.uriString);
+                boolean good = sz != null && sz == f.size
+                        && (f.quickHash == null
+                                || f.quickHash.equals(
+                                        copies.get(i).quickHash));
+                fileOk.put(f.uriString, good);
+            }
+        }
+        int checked = 0;
+        for (DupeEngine.FileItem f : uriFiles) {
+            if (state.cancelRequested) break;
+            boolean good;
+            if (f.quickHash != null) {
+                good = f.quickHash.equals(Scanner.quickHash(
+                        getContentResolver(), f));
+            } else {
+                long sz = Scanner.currentSize(getContentResolver(), f);
+                good = sz >= 0 ? sz == f.size
+                        : Scanner.exists(getContentResolver(), f);
+            }
+            fileOk.put(f.uriString, good);
+            if (++checked % BATCH == 0) publishProgress(false);
+        }
+        for (DupeEngine.FileItem f : state.marked) {
+            DupeEngine.FileItem s = state.survivors.get(f.uriString);
+            if (Boolean.TRUE.equals(fileOk.get(f.uriString))
+                    && s != null
+                    && Boolean.TRUE.equals(fileOk.get(s.uriString))) {
+                ok.add(f.uriString);
+            }
+        }
+        return ok;
     }
 
     private interface Deleter {
@@ -512,11 +606,16 @@ public class RemovalService extends Service {
     }
 
     private void startForegroundCompat(Notification n) {
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(NOTIF_PROGRESS, n,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-        } else {
-            startForeground(NOTIF_PROGRESS, n);
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(NOTIF_PROGRESS, n,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+            } else {
+                startForeground(NOTIF_PROGRESS, n);
+            }
+        } catch (Exception ignored) {
+            // Foreground promotion refused: keep working rather
+            // than crash mid-removal.
         }
     }
 }

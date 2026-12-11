@@ -41,6 +41,17 @@ public final class ScanState {
      * needs explaining.
      */
     public volatile String modeNote = "";
+    /**
+     * Mode that actually produced the current results (a
+     * failed Root/Shizuku walk that fell back records NORMAL).
+     * Removal/rename of path-based files must use this, not
+     * whatever mode is selected in Settings afterwards.
+     */
+    public volatile PrivShell.Mode scanMode = PrivShell.Mode.NORMAL;
+    /** True when the last scan hashed different-name files too
+     *  ("Show more matches" was on), so same-content review
+     *  groups can be built without a rescan. */
+    public volatile boolean hashedDifferentNames;
 
     private Listener listener;
 

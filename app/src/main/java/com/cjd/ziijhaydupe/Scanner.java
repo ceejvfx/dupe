@@ -141,6 +141,10 @@ public final class Scanner {
                 }
                 String name = c.getString(iName);
                 if (name == null || name.isEmpty()) continue;
+                if (!includeHidden && name.length() > 1
+                        && name.startsWith(".")) {
+                    continue;
+                }
                 String path = iPath >= 0 ? c.getString(iPath) : null;
                 if (path != null && isExcludedPath(path)) continue;
                 if (!includeHidden && path != null
@@ -159,9 +163,14 @@ public final class Scanner {
                 // different URIs. Dedupe by row id + canonical
                 // path, never by URI alone, or one file becomes
                 // a fake duplicate group of itself.
+                String identity = "msid:" + c.getLong(iId);
+                if (path != null && !path.isEmpty()) {
+                    identity += "|path:" + (trimSlash(path) + "/" + name)
+                            .toLowerCase(java.util.Locale.ROOT);
+                }
                 DupeEngine.FileItem item = new DupeEngine.FileItem(
                         name, uri.toString(), folder, size, mod,
-                        false, false, "msid:" + c.getLong(iId));
+                        false, false, identity);
                 if (!claim(seen, item)) continue;
                 out.add(item);
             }
@@ -233,13 +242,17 @@ public final class Scanner {
                             includeHidden, out, seen, progress,
                             depth + 1);
                 } else {
+                    if (!includeHidden && name.length() > 1
+                            && name.startsWith(".")) {
+                        continue;
+                    }
                     Uri docUri = DocumentsContract
                             .buildDocumentUriUsingTree(treeUri, id);
                     long size = c.isNull(3) ? 0 : c.getLong(3);
                     long mod = c.isNull(4) ? 0 : c.getLong(4);
                     DupeEngine.FileItem item = new DupeEngine.FileItem(
                             name, docUri.toString(), folder, size,
-                            mod, true);
+                            mod, true, false, safIdentity(id));
                     if (!claim(seen, item)) continue;
                     out.add(item);
                     if (out.size() % 500 == 0) {
@@ -275,12 +288,16 @@ public final class Scanner {
     }
 
     /**
-     * Content fingerprint: SHA-256 of the whole file up to
-     * 16 MB (music, photos, documents are checked fully);
-     * larger files are sampled (first + last 64 KB) so a huge
-     * video is not read end to end. Returns null when the file
-     * cannot be read — callers must then not claim "exact
-     * copy".
+     * Content fingerprint: SHA-256 of the WHOLE file, whatever
+     * its size. Sampling the start/end of a large file would
+     * let two same-name files that differ in the middle be
+     * pre-marked as exact copies — that must never happen, so
+     * large candidates are read end to end (only files that
+     * could actually be duplicates are ever hashed). Returns
+     * null when the file cannot be read in full, or when the
+     * bytes read do not match the scanned size (the file
+     * changed under us) — callers must then not claim
+     * "exact copy".
      */
     public static String quickHash(ContentResolver cr,
                                    DupeEngine.FileItem f) {
@@ -289,20 +306,17 @@ public final class Scanner {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
             md.update(longBytes(f.size));
             Uri uri = Uri.parse(f.uriString);
-            if (f.size <= 16 * 1024 * 1024) {
-                try (InputStream in = cr.openInputStream(uri)) {
-                    if (in == null) return null;
-                    byte[] buf = new byte[CHUNK];
-                    int n;
-                    while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+            long read = 0;
+            try (InputStream in = cr.openInputStream(uri)) {
+                if (in == null) return null;
+                byte[] buf = new byte[CHUNK];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    md.update(buf, 0, n);
+                    read += n;
                 }
-            } else {
-                byte[] head = readRange(cr, uri, 0, CHUNK);
-                byte[] tail = readRange(cr, uri, f.size - CHUNK, CHUNK);
-                if (head == null || tail == null) return null;
-                md.update(head);
-                md.update(tail);
             }
+            if (read != f.size) return null;
             StringBuilder sb = new StringBuilder();
             for (byte b : md.digest()) sb.append(String.format("%02x", b));
             return sb.toString();
@@ -311,33 +325,57 @@ public final class Scanner {
         }
     }
 
-    private static byte[] readRange(ContentResolver cr, Uri uri,
-                                    long offset, int len) {
-        try (InputStream in = cr.openInputStream(uri)) {
-            if (in == null) return null;
-            long skipped = 0;
-            while (skipped < offset) {
-                long s = in.skip(offset - skipped);
-                if (s <= 0) {
-                    if (in.read() < 0) return null;
-                    s = 1;
-                }
-                skipped += s;
+    /**
+     * Current size of a content:// file, or -1 when it cannot
+     * be determined (gone, or the provider will not say).
+     * Used to re-check a file right before removal.
+     */
+    public static long currentSize(ContentResolver cr,
+                                   DupeEngine.FileItem f) {
+        Cursor c = null;
+        try {
+            c = cr.query(Uri.parse(f.uriString), null, null, null, null);
+            if (c == null || !c.moveToFirst()) return -1;
+            String[] cols = {"_size", "size",
+                    android.provider.OpenableColumns.SIZE};
+            for (String col : cols) {
+                int i = c.getColumnIndex(col);
+                if (i >= 0 && !c.isNull(i)) return c.getLong(i);
             }
-            byte[] buf = new byte[len];
-            int got = 0;
-            while (got < len) {
-                int n = in.read(buf, got, len - got);
-                if (n < 0) break;
-                got += n;
-            }
-            if (got == len) return buf;
-            byte[] trimmed = new byte[got];
-            System.arraycopy(buf, 0, trimmed, 0, got);
-            return trimmed;
+            return -1;
         } catch (Exception e) {
-            return null;
+            return -1;
+        } finally {
+            if (c != null) c.close();
         }
+    }
+
+    /** True when the content:// file still exists. */
+    public static boolean exists(ContentResolver cr,
+                                 DupeEngine.FileItem f) {
+        Cursor c = null;
+        try {
+            c = cr.query(Uri.parse(f.uriString), null, null, null, null);
+            return c != null && c.moveToFirst();
+        } catch (Exception e) {
+            return false;
+        } finally {
+            if (c != null) c.close();
+        }
+    }
+
+    /** Identity key for a SAF document id, volume-aware. */
+    private static String safIdentity(String docId) {
+        if (docId == null) return null;
+        int colon = docId.indexOf(':');
+        if (colon < 0 || colon >= docId.length() - 1) return null;
+        String volume = docId.substring(0, colon);
+        String rel = docId.substring(colon + 1)
+                .toLowerCase(java.util.Locale.ROOT);
+        return "path:" + ("primary".equalsIgnoreCase(volume)
+                ? rel
+                : volume.toLowerCase(java.util.Locale.ROOT)
+                        + ":" + rel);
     }
 
     private static byte[] longBytes(long v) {

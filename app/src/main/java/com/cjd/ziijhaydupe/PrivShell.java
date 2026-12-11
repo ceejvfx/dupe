@@ -465,8 +465,9 @@ public final class PrivShell {
         prune.append("\\( -name '.trash*' -o -name '.Trash*'");
         if (!includeHidden) {
             // Hidden folders (".aceself" etc.) hold app-internal
-            // backups; skip them unless the user opted in.
-            prune.append(" -o \\( -type d -name '.*' \\)");
+            // backups; skip them (and hidden files) unless the
+            // user opted in.
+            prune.append(" -o -name '.*'");
         }
         if (!includeAppData) {
             prune.append(" -o -path ").append(root)
@@ -515,12 +516,14 @@ public final class PrivShell {
 
     /**
      * Content hashes for path-based files, batched through the
-     * shell: whole file up to 16 MB, first/last 64 KB sample
-     * above that, same idea as Normal mode.
+     * shell: SHA-256 of the WHOLE file at any size, same rule
+     * as Normal mode. Sampling a large file could pre-mark
+     * two same-name files that differ in the middle.
      * The "p:" prefix keeps these hashes from ever being
      * compared equal to a MediaStore hash by accident.
-     * Fills f.quickHash; unreadable files stay null so "exact
-     * copy" is never claimed for them.
+     * Fills f.quickHash only when the size on disk still
+     * matches the scanned size; unreadable or changed files
+     * stay null so "exact copy" is never claimed for them.
      */
     public static void hashPaths(Context ctx, Mode mode,
                                  List<DupeEngine.FileItem> files,
@@ -542,14 +545,8 @@ public final class PrivShell {
             if (!paths.isEmpty()) {
                 String script = "for f in \"$@\"; do "
                         + "s=$(stat -c %s -- \"$f\" 2>/dev/null) || continue; "
-                        + "if [ \"$s\" -le 16777216 ]; then "
                         + "h=$(sha256sum -- \"$f\" 2>/dev/null | cut -d' ' -f1); "
-                        + "else "
-                        + "h=$( { head -c 65536 -- \"$f\"; "
-                        + "tail -c 65536 -- \"$f\"; } 2>/dev/null "
-                        + "| sha256sum | cut -d' ' -f1 ); "
-                        + "fi; "
-                        + "printf '%s\\t%s\\n' \"$h\" \"$f\"; "
+                        + "printf '%s\\t%s\\t%s\\n' \"$h\" \"$s\" \"$f\"; "
                         + "done";
                 String cmd = "sh -c " + PrivPaths.quote(script) + " sh "
                         + joinQuoted(paths);
@@ -560,10 +557,20 @@ public final class PrivShell {
                         while ((line = e.readLine()) != null) {
                             int t = line.indexOf('\t');
                             if (t <= 0) continue;
+                            int t2 = line.indexOf('\t', t + 1);
+                            if (t2 <= t) continue;
                             String h = line.substring(0, t).trim();
-                            String p = line.substring(t + 1);
+                            long sz;
+                            try {
+                                sz = Long.parseLong(
+                                        line.substring(t + 1, t2).trim());
+                            } catch (NumberFormatException ex) {
+                                continue;
+                            }
+                            String p = line.substring(t2 + 1);
                             DupeEngine.FileItem f = byPath.get(p);
-                            if (f != null && h.length() == 64) {
+                            if (f != null && h.length() == 64
+                                    && sz == f.size) {
                                 f.quickHash = "p:" + h;
                             }
                         }
@@ -579,6 +586,51 @@ public final class PrivShell {
                 progress.onProgress("Checking copies", done);
             }
         }
+    }
+
+    /**
+     * Current on-disk sizes for path-based files (path -> size;
+     * missing entries are gone or unreadable). Used to
+     * re-check files right before permanent deletion.
+     */
+    public static Map<String, Long> fileSizes(
+            Context ctx, Mode mode, List<String> paths) {
+        Map<String, Long> out = new HashMap<>();
+        List<String> safe = new ArrayList<>();
+        for (String p : paths) {
+            if (PrivPaths.isSafeSharedPath(p)) safe.add(p);
+        }
+        final int CHUNK = 100;
+        for (int i = 0; i < safe.size(); i += CHUNK) {
+            List<String> batch = safe.subList(
+                    i, Math.min(safe.size(), i + CHUNK));
+            String script = "for f in \"$@\"; do "
+                    + "s=$(stat -c %s -- \"$f\" 2>/dev/null) || continue; "
+                    + "printf '%s\\t%s\\n' \"$s\" \"$f\"; done";
+            String cmd = "sh -c " + PrivPaths.quote(script) + " sh "
+                    + joinQuoted(batch);
+            try {
+                Exec e = exec(ctx, mode, cmd);
+                try {
+                    String line;
+                    while ((line = e.readLine()) != null) {
+                        int t = line.indexOf('\t');
+                        if (t <= 0) continue;
+                        try {
+                            out.put(line.substring(t + 1),
+                                    Long.parseLong(line
+                                            .substring(0, t).trim()));
+                        } catch (NumberFormatException ignored) {
+                        }
+                    }
+                } finally {
+                    e.close();
+                }
+            } catch (Exception ignored) {
+                // Missing entries read as "not verified".
+            }
+        }
+        return out;
     }
 
     // ------------------------------------------------------ delete/rename

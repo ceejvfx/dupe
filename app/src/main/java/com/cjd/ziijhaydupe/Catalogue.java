@@ -63,6 +63,7 @@ public final class Catalogue {
         if (map == null) return null;
         List<Object> apps = MiniJson.asArray(map.get("apps"));
         if (apps == null) return null;
+        Entry best = null;
         for (Object item : apps) {
             Map<String, Object> app = MiniJson.asObject(item);
             if (app == null) continue;
@@ -75,8 +76,12 @@ public final class Catalogue {
             e.downloadUrlFallback = MiniJson.asString(app.get("downloadUrlFallback"), "");
             e.apkSizeBytes = MiniJson.asLong(app.get("apkSizeBytes"), 0);
             e.sha256 = MiniJson.asString(app.get("sha256"), "");
-            return e;
+            // Duplicate entries: the newest one wins, never
+            // whichever happens to be listed first.
+            if (best == null || e.versionCode > best.versionCode) {
+                best = e;
+            }
         }
-        return null;
+        return best;
     }
 }

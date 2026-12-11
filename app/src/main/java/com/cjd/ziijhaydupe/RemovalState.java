@@ -66,6 +66,14 @@ public final class RemovalState {
 
     // ---- job data (set by the activity, used by the service) ----
     public List<DupeEngine.FileItem> marked = new ArrayList<>();
+    /** Marked uri -> the unmarked copy that stays. Removal
+     *  re-checks both files right before deleting: if the
+     *  marked file changed since the scan, or the staying
+     *  copy is gone, that marked file is not removed. */
+    public Map<String, DupeEngine.FileItem> survivors = new HashMap<>();
+    /** Media uris that passed the pre-removal re-check and
+     *  may go into the system trash/delete consent. */
+    public final Set<String> verifiedMedia = new HashSet<>();
     public PrivShell.Mode mode = PrivShell.Mode.NORMAL;
     /** uriString of every file confirmed removed. */
     public final Set<String> removedUris = new HashSet<>();
@@ -121,9 +129,13 @@ public final class RemovalState {
 
     /** Reset everything for a fresh removal job. */
     public void beginRemoval(List<DupeEngine.FileItem> items,
-                             PrivShell.Mode jobMode) {
+                             PrivShell.Mode jobMode,
+                             Map<String, DupeEngine.FileItem> survivorMap) {
         marked = items;
         mode = jobMode;
+        survivors = survivorMap == null
+                ? new HashMap<>() : survivorMap;
+        verifiedMedia.clear();
         removedUris.clear();
         removedCount = 0;
         failedCount = 0;

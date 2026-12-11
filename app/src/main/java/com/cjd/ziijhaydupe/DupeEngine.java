@@ -179,15 +179,34 @@ public final class DupeEngine {
      * would only invite deleting placeholders).
      */
     public static List<FileItem> hashCandidates(List<FileItem> items) {
-        Map<Long, Integer> bySize = new HashMap<>();
+        return hashCandidates(items, true);
+    }
+
+    /**
+     * When different-name matches are not being shown, only
+     * files that could be exact duplicates are worth reading:
+     * same normalized name, same extension and same size.
+     * Hashing every same-size file on the phone (large videos
+     * included) just to hide the result is wasted work.
+     */
+    public static List<FileItem> hashCandidates(List<FileItem> items,
+                                                boolean includeDifferentNames) {
+        Map<String, Integer> counts = new HashMap<>();
         for (FileItem f : items) {
             if (f.size <= 0) continue;
-            Integer n = bySize.get(f.size);
-            bySize.put(f.size, n == null ? 1 : n + 1);
+            String key = includeDifferentNames
+                    ? Long.toString(f.size)
+                    : f.normBase + "|" + f.ext + "|" + f.size;
+            Integer n = counts.get(key);
+            counts.put(key, n == null ? 1 : n + 1);
         }
         List<FileItem> out = new ArrayList<>();
         for (FileItem f : items) {
-            if (f.size > 0 && bySize.get(f.size) > 1) out.add(f);
+            if (f.size <= 0) continue;
+            String key = includeDifferentNames
+                    ? Long.toString(f.size)
+                    : f.normBase + "|" + f.ext + "|" + f.size;
+            if (counts.get(key) > 1) out.add(f);
         }
         return out;
     }
@@ -218,8 +237,15 @@ public final class DupeEngine {
      */
     public static List<String> identityKeys(FileItem f) {
         List<String> keys = new ArrayList<>();
+        boolean hasPathIdentity = false;
         if (f.identity != null && !f.identity.isEmpty()) {
-            keys.add(f.identity);
+            // One item can carry several identities joined by
+            // "|" (e.g. "msid:123|path:music/song.mp3").
+            for (String part : f.identity.split("\\|")) {
+                if (part.isEmpty()) continue;
+                keys.add(part);
+                if (part.startsWith("path:")) hasPathIdentity = true;
+            }
         }
         String u = f.uriString == null ? "" : f.uriString;
         String rel = sharedRelativePath(u);
@@ -238,17 +264,42 @@ public final class DupeEngine {
             }
             int colon = docId.indexOf(':');
             if (colon >= 0 && colon < docId.length() - 1) {
-                keys.add("path:" + docId.substring(colon + 1)
-                        .toLowerCase(java.util.Locale.ROOT));
+                // Keep the volume in the key for non-primary
+                // storage: "Download/Song.mp3" on an SD card is
+                // a different file from the same path internally.
+                String volume = docId.substring(0, colon);
+                String docRel = docId.substring(colon + 1)
+                        .toLowerCase(java.util.Locale.ROOT);
+                keys.add("path:" + ("primary".equalsIgnoreCase(volume)
+                        ? docRel
+                        : volume.toLowerCase(java.util.Locale.ROOT)
+                                + ":" + docRel));
             }
         }
-        if (!f.folder.isEmpty()
-                && !f.folder.equals("Picked folder")) {
+        // Folder+name bridges the same file seen through
+        // MediaStore, SAF and a Root walk — but only when the
+        // folder is a real relative path. Collection labels
+        // ("Music", "Downloads", ...) are not folders: two
+        // different files in different real folders would
+        // collide and one would silently vanish from results.
+        // Items with an explicit path identity do not need the
+        // bridge (and it could collide across volumes).
+        if (!hasPathIdentity && !f.folder.isEmpty()
+                && !isCollectionLabel(f.folder)) {
             keys.add("path:" + (f.folder + "/" + f.name)
                     .toLowerCase(java.util.Locale.ROOT));
         }
-        keys.add("uri:" + u);
+        if (!u.isEmpty()) keys.add("uri:" + u);
         return keys;
+    }
+
+    private static boolean isCollectionLabel(String folder) {
+        return folder.equals("Picked folder")
+                || folder.equals("Music")
+                || folder.equals("Photos")
+                || folder.equals("Videos")
+                || folder.equals("Downloads")
+                || folder.equals("Storage");
     }
 
     /**

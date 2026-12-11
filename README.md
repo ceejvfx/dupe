@@ -6,16 +6,17 @@ extra copies safely. Also batch-cleans track numbers from file
 names ("27. You Don't Know Me.mp3" → "You Don't Know Me.mp3").
 
 - Only the same file counts as a duplicate: identical size,
-  identical contents (full check up to 16 MB, sampled above),
-  and the same name. Different songs that share a name are
+  identical contents (checked in full at any size, and
+  checked again right before removal), and the same name. Different songs that share a name are
   different files and are never marked; identical contents
   under different names (icon packs, app assets) are not
   duplicates either — the name is what each file is for.
 - Optional "Show more matches" setting (off by default) lists
   those near-matches for manual review; nothing there is
   marked automatically.
-- Hidden folders (".aceself" and the like) are skipped by
-  default; "Include hidden folders" in Settings scans them.
+- Hidden folders and files (".aceself" and the like) are
+  skipped by default; "Include hidden folders" in Settings
+  scans them.
 - Name cleaning (track numbers, copy marks like "(1)" and
   "- Copy") decides which copy is suggested to keep and the
   clean name it is renamed to after removal.
@@ -25,7 +26,11 @@ names ("27. You Don't Know Me.mp3" → "You Don't Know Me.mp3").
   folder filter, collisions skipped and flagged as likely
   duplicates. Nothing is ever overwritten.
 - Scans music, photos, videos, downloads, optional whole
-  storage, plus any folder you pick. No root. No internet.
+  storage, plus any folder you pick. Normal mode needs no
+  root; optional Shizuku/Root modes scan all of shared
+  storage (deletion there is permanent, and the app says
+  so before it happens). Internet is used only for the
+  once-a-day CJVFX update check.
 - Light / Dark / Automatic, Inter, C2 miniature mascot.
 
 Made by Carl Justine Dagohoy / CJVFX. Free and lightweight,

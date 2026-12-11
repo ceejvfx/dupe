@@ -21,8 +21,8 @@ import java.security.MessageDigest;
 /**
  * The family's shared update system: once a day at most, and
  * only while online, the app reads the shared CJVFX catalogue
- * and compares its own entry (id "dupe", matched by package
- * name com.cjd.dupe) against the installed copy. A newer
+ * and compares its own entry (matched by package name
+ * com.cjd.ziijhaydupe) against the installed copy. A newer
  * version is offered once ("Update found", Update now / Later);
  * downloads are checked against the catalogue's SHA-256 before
  * the system installer ever sees them. A healthy catalogue that
@@ -67,7 +67,7 @@ public final class UpdateChecker {
             return ctx.getPackageManager()
                     .getPackageInfo(ctx.getPackageName(), 0).versionName;
         } catch (Exception e) {
-            return "0.10";
+            return "0.12";
         }
     }
 
@@ -82,16 +82,25 @@ public final class UpdateChecker {
     /** The once-a-day automatic check; silent in every outcome
      *  except that a found update is remembered for the popup. */
     public static void maybeCheck(final Context ctx, final Runnable onDone) {
-        SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        long last = sp.getLong("last_check", 0);
-        if (System.currentTimeMillis() - last < DAY_MS || !online(ctx)) {
-            if (onDone != null) onDone.run();
-            return;
+        // Fault isolation: the update check must never crash
+        // the app it is updating, whatever goes wrong.
+        try {
+            SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            long last = sp.getLong("last_check", 0);
+            if (System.currentTimeMillis() - last < DAY_MS || !online(ctx)) {
+                if (onDone != null) onDone.run();
+                return;
+            }
+            sp.edit().putLong("last_check", System.currentTimeMillis()).apply();
+            checkNow(ctx, (result, entry) -> {
+                if (onDone != null) onDone.run();
+            });
+        } catch (Throwable ignored) {
+            try {
+                if (onDone != null) onDone.run();
+            } catch (Throwable ignoredAgain) {
+            }
         }
-        sp.edit().putLong("last_check", System.currentTimeMillis()).apply();
-        checkNow(ctx, (result, entry) -> {
-            if (onDone != null) onDone.run();
-        });
     }
 
     /** A full check right now (the manual button, and the daily
@@ -107,7 +116,8 @@ public final class UpdateChecker {
                 if (body == null) body = httpGet(CATALOGUE_URL_FALLBACK);
                 if (body != null && Catalogue.isCatalogue(body)) {
                     entry = Catalogue.entryFor(body, ctx.getPackageName());
-                    if (entry != null && entry.versionCode > ownVersionCode(ctx)) {
+                    if (entry != null && entry.versionCode > ownVersionCode(ctx)
+                            && isHttps(entry.downloadUrl)) {
                         result = 0;
                         SharedPreferences sp = ctx.getSharedPreferences(
                                 PREFS, Context.MODE_PRIVATE);
@@ -120,13 +130,22 @@ public final class UpdateChecker {
                                 .putLong("found_size", entry.apkSizeBytes)
                                 .putString("found_sha", entry.sha256)
                                 .apply();
+                    } else if (entry != null
+                            && entry.versionCode > ownVersionCode(ctx)) {
+                        result = 2;
+                        entry = null;
                     } else {
                         result = 1;
                     }
                 }
-            } catch (Exception ignored) {
+            } catch (Throwable ignored) {
             }
-            if (callback != null) callback.onResult(result, entry);
+            if (callback != null) {
+                try {
+                    callback.onResult(result, entry);
+                } catch (Throwable ignored) {
+                }
+            }
         }, "dupe-update-check").start();
     }
 
@@ -137,6 +156,7 @@ public final class UpdateChecker {
         long code = sp.getLong("found_code", 0);
         if (code <= ownVersionCode(ctx)) return null;
         if (sp.getLong("skipped_code", 0) == code) return null;
+        if (!isHttps(sp.getString("found_url", ""))) return null;
         Catalogue.Entry e = new Catalogue.Entry();
         e.versionCode = code;
         e.versionName = sp.getString("found_name", "");
@@ -181,8 +201,13 @@ public final class UpdateChecker {
                         ? new String[]{entry.downloadUrl, entry.downloadUrlFallback}
                         : new String[]{entry.downloadUrl};
                 boolean downloaded = false;
+                boolean fingerprintMismatch = false;
+                long cap = entry.apkSizeBytes > 0
+                        ? entry.apkSizeBytes + 1024 * 1024
+                        : 200L * 1024 * 1024;
                 for (String url : urls) {
                 if (downloaded) break;
+                if (!isHttps(url)) continue;
                 HttpURLConnection c = null;
                 try {
                 c = (HttpURLConnection)
@@ -193,30 +218,44 @@ public final class UpdateChecker {
                 if (c.getResponseCode() != 200) {
                     continue;
                 }
+                long total = 0;
                 try (InputStream in = c.getInputStream();
                      FileOutputStream fos = new FileOutputStream(out)) {
                     byte[] buf = new byte[64 * 1024];
                     int n;
-                    while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+                    while ((n = in.read(buf)) > 0) {
+                        total += n;
+                        if (total > cap) break;
+                        fos.write(buf, 0, n);
+                    }
                 }
-                downloaded = out.isFile() && out.length() > 0;
+                if (total > cap || !out.isFile()
+                        || out.length() == 0) {
+                    continue;
+                }
+                if (entry.apkSizeBytes > 0
+                        && out.length() != entry.apkSizeBytes) {
+                    fingerprintMismatch = true;
+                    continue;
+                }
+                if (entry.sha256 != null && !entry.sha256.isEmpty()
+                        && !entry.sha256.equalsIgnoreCase(sha256(out))) {
+                    fingerprintMismatch = true;
+                    out.delete();
+                    continue;
+                }
+                downloaded = true;
                 } catch (Exception ignored) {
                 } finally {
                     if (c != null) c.disconnect();
                 }
                 }
                 if (!downloaded) {
-                    report(act, status, "Download failed. Check your connection.");
+                    out.delete();
+                    report(act, status, fingerprintMismatch
+                            ? "The downloaded file did not match its fingerprint, so it was deleted."
+                            : "Download failed. Check your connection.");
                     return;
-                }
-                if (entry.sha256 != null && !entry.sha256.isEmpty()) {
-                    String actual = sha256(out);
-                    if (!entry.sha256.equalsIgnoreCase(actual)) {
-                        out.delete();
-                        report(act, status,
-                                "The downloaded file did not match its fingerprint, so it was deleted.");
-                        return;
-                    }
                 }
                 act.runOnUiThread(() -> {
                     Uri uri = ApkProvider.uriFor(act, out);
@@ -251,6 +290,10 @@ public final class UpdateChecker {
         return sb.toString();
     }
 
+    private static boolean isHttps(String url) {
+        return url != null && url.startsWith("https://");
+    }
+
     private static String httpGet(String url) {
         HttpURLConnection c = null;
         try {
@@ -264,7 +307,10 @@ public final class UpdateChecker {
                         new java.io.ByteArrayOutputStream();
                 byte[] buf = new byte[32 * 1024];
                 int n;
-                while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+                while ((n = in.read(buf)) > 0) {
+                    bos.write(buf, 0, n);
+                    if (bos.size() > 2 * 1024 * 1024) return null;
+                }
                 return bos.toString("UTF-8");
             }
         } catch (Exception e) {

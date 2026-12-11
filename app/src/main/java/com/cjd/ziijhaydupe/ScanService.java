@@ -87,9 +87,14 @@ public class ScanService extends Service {
             boolean cancelled = false;
             try {
                 cancelled = runScan(job);
-            } catch (Exception ignored) {
-                // A failed scan still ends cleanly below; partial
-                // results already in ScanState stay reviewable.
+            } catch (Exception e) {
+                // A failed scan still ends cleanly below, and
+                // says so instead of reporting the previous
+                // results as a fresh "Scan done".
+                state.modeNote = "This scan failed"
+                        + (e.getMessage() == null ? ""
+                                : " (" + e.getMessage() + ")")
+                        + "; previous results were kept.";
             } finally {
                 state.scanning = false;
                 state.finishUnconsumed = true;
@@ -156,6 +161,7 @@ public class ScanService extends Service {
         final boolean hadPrevious = state.hasScanned
                 && !state.scanned.isEmpty();
         List<DupeEngine.FileItem> items = null;
+        PrivShell.Mode usedMode = PrivShell.Mode.NORMAL;
         if (mode != PrivShell.Mode.NORMAL) {
             // Optional Shizuku/Root walk of all shared storage.
             // If it cannot run — or finds nothing, which means
@@ -164,6 +170,7 @@ public class ScanService extends Service {
                 items = PrivShell.scanSharedStorage(
                         this, mode, includeAppData,
                         includeHidden, progress);
+                usedMode = mode;
                 state.modeNote = (mode == PrivShell.Mode.ROOT
                         ? "Root" : "Shizuku")
                         + " scan: all of shared storage"
@@ -203,7 +210,8 @@ public class ScanService extends Service {
         // hash first: every file whose size another file
         // shares (unique sizes can never be exact copies and
         // are never read), in parallel.
-        hashAll(DupeEngine.hashCandidates(items), state, mode);
+        hashAll(DupeEngine.hashCandidates(items, showSameName),
+                state, usedMode);
 
         state.notifyProgress("Grouping copies\u2026");
         updateProgressNotification("Grouping copies\u2026", 0, 0, true);
@@ -213,6 +221,8 @@ public class ScanService extends Service {
         state.scanned = items;
         state.groups = found;
         state.hasScanned = true;
+        state.scanMode = usedMode;
+        state.hashedDifferentNames = showSameName;
         return state.cancelRequested;
     }
 
@@ -408,11 +418,17 @@ public class ScanService extends Service {
     }
 
     private void startForegroundCompat(Notification n) {
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(NOTIF_SCAN, n,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-        } else {
-            startForeground(NOTIF_SCAN, n);
+        try {
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(NOTIF_SCAN, n,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+            } else {
+                startForeground(NOTIF_SCAN, n);
+            }
+        } catch (Exception ignored) {
+            // Foreground promotion refused (background-start
+            // rules): keep working rather than crash; the
+            // result notification still reports the outcome.
         }
     }
 }

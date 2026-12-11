@@ -248,6 +248,41 @@ public class TestDupe {
         v8.add(new DupeEngine.FileItem("d.mp3","r4","Music",0,1000,false));
         v8.add(new DupeEngine.FileItem("e.mp3","r5","Music",0,1000,false));
         if(DupeEngine.hashCandidates(v8).size()!=2){System.out.println("FAIL v08 hashCandidates");fail++;}
+        // ---- v0.12: restricted hashing candidates
+        List<DupeEngine.FileItem> hc=new ArrayList<>();
+        hc.add(new DupeEngine.FileItem("Song.mp3","h1","Music",100,1000,false));
+        hc.add(new DupeEngine.FileItem("Song (1).mp3","h2","Download",100,1000,false));
+        hc.add(new DupeEngine.FileItem("Other.mp3","h3","Music",100,1000,false));
+        hc.add(new DupeEngine.FileItem("Big.mp4","h4","Movies",999,1000,false));
+        hc.add(new DupeEngine.FileItem("Big (1).mp4","h5","Movies",888,1000,false));
+        if(DupeEngine.hashCandidates(hc,false).size()!=2){System.out.println("FAIL v12 hashCandidates restricted");fail++;}
+        if(DupeEngine.hashCandidates(hc,true).size()!=3){System.out.println("FAIL v12 hashCandidates all");fail++;}
+        // ---- v0.12: collection labels are not folders (no false dedupe)
+        List<DupeEngine.FileItem> lab=new ArrayList<>();
+        lab.add(new DupeEngine.FileItem("Song.mp3","content://media/external/audio/media/11","Music",100,1000,false,false,"msid:11"));
+        lab.add(new DupeEngine.FileItem("Song.mp3","content://media/external/audio/media/12","Music",100,1000,false,false,"msid:12"));
+        if(DupeEngine.dedupeItems(lab).size()!=2){System.out.println("FAIL v12 label dedupe");fail++;}
+        // explicit path identity bridges MediaStore <-> SAF, SD volume does not collide
+        List<DupeEngine.FileItem> bridge=new ArrayList<>();
+        bridge.add(new DupeEngine.FileItem("Song.mp3","content://media/external/audio/media/21","Music/Album",100,1000,false,false,"msid:21|path:music/album/song.mp3"));
+        bridge.add(new DupeEngine.FileItem("Song.mp3","content://com.android.externalstorage.documents/tree/primary%3AMusic/document/primary%3AMusic%2FAlbum%2FSong.mp3","Album",100,1000,true,false,"path:music/album/song.mp3"));
+        bridge.add(new DupeEngine.FileItem("Song.mp3","content://com.android.externalstorage.documents/tree/1234-ABCD%3AMusic/document/1234-ABCD%3AMusic%2FAlbum%2FSong.mp3","Album",100,1000,true,false,"path:1234-abcd:music/album/song.mp3"));
+        if(DupeEngine.dedupeItems(bridge).size()!=2){System.out.println("FAIL v12 bridge/volume dedupe="+DupeEngine.dedupeItems(bridge).size());fail++;}
+        // null uri items do not dedupe into one
+        List<DupeEngine.FileItem> nulls=new ArrayList<>();
+        nulls.add(new DupeEngine.FileItem("A.mp3",null,"Music/X",100,1000,false));
+        nulls.add(new DupeEngine.FileItem("B.mp3",null,"Music/Y",100,1000,false));
+        if(DupeEngine.dedupeItems(nulls).size()!=2){System.out.println("FAIL v12 null uri dedupe");fail++;}
+        // NFC name comparison
+        eq(NameNormalizer.normalizeBase("Cafe\u0301.mp3"),NameNormalizer.normalizeBase("Caf\u00e9.mp3"));
+        // ---- v0.12: catalogue picks newest duplicate entry; deep JSON fails cleanly
+        String cat="{\"apps\":[{\"package\":\"com.cjd.ziijhaydupe\",\"versionCode\":9,\"versionName\":\"0.9\"},{\"package\":\"com.cjd.ziijhaydupe\",\"versionCode\":12,\"versionName\":\"0.12\"}]}";
+        Catalogue.Entry ce=Catalogue.entryFor(cat,"com.cjd.ziijhaydupe");
+        if(ce==null||ce.versionCode!=12){System.out.println("FAIL v12 catalogue newest");fail++;}
+        StringBuilder deep=new StringBuilder();
+        for(int i=0;i<500;i++) deep.append('[');
+        for(int i=0;i<500;i++) deep.append(']');
+        if(Catalogue.isCatalogue(deep.toString())){System.out.println("FAIL v12 deep json");fail++;}
         System.out.println(fail==0?"ALL PASS":"FAILURES="+fail);
     }
 }

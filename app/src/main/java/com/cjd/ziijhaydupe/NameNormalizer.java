@@ -73,7 +73,11 @@ public final class NameNormalizer {
      * several: "01. Example (1) - Copy"), then folds separators.
      */
     public static String normalizeBase(String fileName) {
-        String base = baseOf(fileName == null ? "" : fileName.trim());
+        // NFC so the same visible name stored composed vs
+        // decomposed still compares equal.
+        String base = baseOf(java.text.Normalizer.normalize(
+                fileName == null ? "" : fileName.trim(),
+                java.text.Normalizer.Form.NFC));
         String prev;
         int guard = 0;
         do {

@@ -46,7 +46,7 @@ import java.util.concurrent.Executors;
  * Dupe by CJVFX: finds files that are copies of each other by
  * name — "1. Example.mp3" and "Example.mp3" are the same song —
  * and removes the extra copies safely. One activity, four tabs
- * (Scan / Groups / History / Settings), iOS-style family design.
+ * (Scan / Groups / Clean / Settings), iOS-style family design.
  */
 public class MainActivity extends Activity {
 
@@ -936,10 +936,20 @@ public class MainActivity extends Activity {
         svc.putExtra(ScanService.EXTRA_SAF_TREES, treeStrings);
         // The service owns the scan from here: it keeps working
         // in a foreground notification while other apps are used.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(svc);
-        } else {
-            startService(svc);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(svc);
+            } else {
+                startService(svc);
+            }
+        } catch (Exception e) {
+            scanning = false;
+            if (scanButton != null) {
+                scanButton.setText("Scan for duplicates");
+            }
+            Toast.makeText(this,
+                    "The scan could not start. Try again.",
+                    Toast.LENGTH_LONG).show();
         }
     }
 
@@ -1362,14 +1372,25 @@ public class MainActivity extends Activity {
     private void confirmRemoval() {
         if (RemovalState.get().running) return;
         List<DupeEngine.FileItem> marked = new ArrayList<>();
+        java.util.Map<String, DupeEngine.FileItem> survivors =
+                new java.util.HashMap<>();
         long bytes = 0;
         int exact = 0;
         for (DupeEngine.Group g : groups) {
+            DupeEngine.FileItem survivor = null;
+            for (DupeEngine.FileItem f : g.files) {
+                if (!f.marked) { survivor = f; break; }
+            }
+            // Defensive: a group with every copy marked must
+            // never reach removal (the engine prevents it).
+            if (survivor == null) continue;
             for (DupeEngine.FileItem f : g.files) {
                 if (f.marked) {
                     marked.add(f);
+                    survivors.put(f.uriString, survivor);
                     bytes += f.size;
-                    if (g.fileIsExact(f)) exact++;
+                    if (g.kind == DupeEngine.Kind.EXACT
+                            && g.fileIsExact(f)) exact++;
                 }
             }
         }
@@ -1384,9 +1405,9 @@ public class MainActivity extends Activity {
                 + "that stays");
         if (exact < marked.size()) {
             msg.append(", ").append(marked.size() - exact)
-                    .append(" you marked yourself in same-name "
-                            + "groups \u2014 their contents are "
-                            + "different, check those if unsure");
+                    .append(" you marked yourself outside the "
+                            + "exact-copy groups \u2014 check "
+                            + "those if unsure");
         }
         msg.append(".\n\nOne copy in every group stays. ");
         if (prefs.getBoolean("renameKeeperClean", true)) {
@@ -1416,14 +1437,32 @@ public class MainActivity extends Activity {
                 .setTitle("Remove extra copies?")
                 .setMessage(msg.toString())
                 .setNegativeButton("Cancel", null)
-                .setPositiveButton("Remove", (d, w) -> doRemoval(marked))
+                .setPositiveButton("Remove", (d, w) -> doRemoval(marked, survivors))
                 .show();
     }
 
-    private void doRemoval(List<DupeEngine.FileItem> marked) {
+    /**
+     * Mode for deleting/renaming these files: path-based
+     * files need the mode that scanned them, whatever mode
+     * is selected in Settings now.
+     */
+    private PrivShell.Mode removalMode(
+            List<DupeEngine.FileItem> items) {
+        for (DupeEngine.FileItem f : items) {
+            if (f.fromPath) {
+                PrivShell.Mode scannedMode = ScanState.get().scanMode;
+                return scannedMode != PrivShell.Mode.NORMAL
+                        ? scannedMode : scanMode();
+            }
+        }
+        return scanMode();
+    }
+
+    private void doRemoval(List<DupeEngine.FileItem> marked,
+            java.util.Map<String, DupeEngine.FileItem> survivors) {
         RemovalState state = RemovalState.get();
         if (state.running || marked.isEmpty()) return;
-        state.beginRemoval(marked, scanMode());
+        state.beginRemoval(marked, removalMode(marked), survivors);
         showProgressSheet();
         updateProgressSheet(true);
         updateActionBar();
@@ -1433,10 +1472,16 @@ public class MainActivity extends Activity {
     private void startRemovalService(String action) {
         Intent i = new Intent(this, RemovalService.class);
         i.setAction(action);
-        if (Build.VERSION.SDK_INT >= 26) {
-            startForegroundService(i);
-        } else {
-            startService(i);
+        try {
+            if (Build.VERSION.SDK_INT >= 26) {
+                startForegroundService(i);
+            } else {
+                startService(i);
+            }
+        } catch (Exception e) {
+            Toast.makeText(this,
+                    "Could not start. Try again.",
+                    Toast.LENGTH_LONG).show();
         }
     }
 
@@ -1467,7 +1512,8 @@ public class MainActivity extends Activity {
         // one system trash/delete consent, unless cancelled.
         List<Uri> media = new ArrayList<>();
         for (DupeEngine.FileItem f : state.marked) {
-            if (!f.fromPath && !f.fromSaf) {
+            if (!f.fromPath && !f.fromSaf
+                    && state.verifiedMedia.contains(f.uriString)) {
                 media.add(Uri.parse(f.uriString));
             }
         }
@@ -1685,14 +1731,12 @@ public class MainActivity extends Activity {
         } else if (requestCode == REQ_TRASH
                 || requestCode == REQ_DELETE) {
             RemovalState state = RemovalState.get();
-            int mediaCount = 0;
-            for (DupeEngine.FileItem f : state.marked) {
-                if (!f.fromSaf && !f.fromPath) mediaCount++;
-            }
+            int mediaCount = state.verifiedMedia.size();
             if (resultCode == RESULT_OK) {
                 // The system removed/trashed the whole batch.
                 for (DupeEngine.FileItem f : state.marked) {
                     if (!f.fromSaf && !f.fromPath
+                            && state.verifiedMedia.contains(f.uriString)
                             && state.removedUris.add(f.uriString)) {
                         state.removedCount++;
                         state.freedBytes += f.size;
@@ -1817,40 +1861,7 @@ public class MainActivity extends Activity {
         });
     }
 
-    // ------------------------------------------------------------ History tab
-
-    private View buildHistoryPage() {
-        LinearLayout content = new LinearLayout(this);
-        content.addView(text("History", 26, true, color(R.attr.appInk)));
-
-        long lifetime = prefs.getLong("lifetimeFreed", 0);
-        LinearLayout total = card();
-        total.addView(text("Space freed with Dupe by CJVFX", 14, false,
-                color(R.attr.appInkSoft)));
-        total.addView(text(fmtSize(lifetime), 30, true,
-                color(R.attr.appInk)));
-        content.addView(total);
-
-        historyHost = new LinearLayout(this);
-        historyHost.setOrientation(LinearLayout.VERTICAL);
-        content.addView(historyHost);
-        refreshHistory();
-
-        String hist = prefs.getString("history", "");
-        if (hist != null && !hist.trim().isEmpty()) {
-            TextView clear = text("Clear history", 15, true,
-                    color(R.attr.appError));
-            clear.setGravity(Gravity.CENTER);
-            clear.setPadding(0, dp(18), 0, 0);
-            clear.setOnClickListener(v -> {
-                prefs.edit().remove("history").apply();
-                showTab(3);
-            });
-            UiAnim.pressable(clear);
-            content.addView(clear);
-        }
-        return scrollPage(content);
-    }
+    // ------------------------------------------------------------ history (in Settings)
 
     private void refreshHistory() {
         if (historyHost == null) return;
@@ -2071,6 +2082,11 @@ public class MainActivity extends Activity {
                     shizukuStatusText.setText(t);
                 }
                 if (shizukuActionText != null) {
+                    shizukuActionText.setVisibility(
+                            st == PrivShell.ShizukuStatus.READY
+                                    || st == PrivShell.ShizukuStatus
+                                            .NOT_INSTALLED
+                                    ? View.GONE : View.VISIBLE);
                     shizukuActionText.setText(
                             st == PrivShell.ShizukuStatus.READY
                                     ? ""
@@ -2212,6 +2228,16 @@ public class MainActivity extends Activity {
                 v -> {
                     prefs.edit().putBoolean("showSameName", v).apply();
                     if (hasScanned) {
+                        if (v && !ScanState.get()
+                                .hashedDifferentNames) {
+                            Toast.makeText(this,
+                                    "Same-name matches are shown "
+                                            + "now. Scan again to "
+                                            + "also include identical "
+                                            + "contents under "
+                                            + "different names.",
+                                    Toast.LENGTH_LONG).show();
+                        }
                         regroupInBackground(this::updateActionBar);
                     }
                 }));
@@ -2311,10 +2337,10 @@ public class MainActivity extends Activity {
                         + "under different names (icon packs, "
                         + "app assets) are not duplicates \u2014 "
                         + "the name is what each file is for. "
-                        + "Files "
-                        + "up to 16 MB are checked fully; larger "
-                        + "files are checked by samples from the "
-                        + "start and end.\n\n"
+                        + "Every candidate "
+                        + "file is checked in full, whatever its "
+                        + "size, and checked again right before "
+                        + "removal.\n\n"
                         + "Two different songs that share a name "
                         + "(\u201CLet Me Love You.mp3\u201D by "
                         + "different artists) are different "
@@ -2339,7 +2365,8 @@ public class MainActivity extends Activity {
 
         LinearLayout about = card();
         about.addView(text("About", 17, true, color(R.attr.appInk)));
-        about.addView(text("Dupe by CJVFX 0.10\n"
+        about.addView(text("Dupe by CJVFX "
+                        + UpdateChecker.ownVersionName(this) + "\n"
                         + "Made by Carl Justine Dagohoy / CJVFX\n\n"
                         + "Free and lightweight, made for every phone. "
                         + "No account, no tracking — "
@@ -2750,7 +2777,7 @@ public class MainActivity extends Activity {
                 .setPositiveButton("Rename", (d, w) -> {
                     RemovalState state = RemovalState.get();
                     if (state.running) return;
-                    state.mode = scanMode();
+                    state.mode = removalMode(toRename);
                     state.beginRenames(toRename, null,
                             skippedFinal, false, null);
                     showProgressSheet();

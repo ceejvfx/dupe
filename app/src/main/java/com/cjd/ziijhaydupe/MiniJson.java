@@ -88,6 +88,7 @@ public final class MiniJson {
     private static final class Parser {
         private final String s;
         private int pos;
+        private int depth;
 
         Parser(String s) {
             this.s = s == null ? "" : s;
@@ -111,6 +112,19 @@ public final class MiniJson {
         }
 
         Object readValue() {
+            // A hostile or broken catalogue must fail as bad
+            // JSON, not as a stack overflow that kills the app.
+            if (++depth > 64) {
+                throw new IllegalArgumentException("JSON nested too deep");
+            }
+            try {
+                return readValueInner();
+            } finally {
+                depth--;
+            }
+        }
+
+        private Object readValueInner() {
             skipWs();
             char c = peek();
             switch (c) {
