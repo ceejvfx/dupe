@@ -1,6 +1,6 @@
 package com.cjd.ziijhaydupe;
 
-// The whole Shizuku surface of ZiiJHayDupe: run one shell
+// The whole Shizuku surface of Dupe by CJVFX: run one shell
 // command in Shizuku's shell process and stream its output
 // back through a pipe. Used only in the optional Shizuku scan
 // mode; Normal mode never touches this.

@@ -459,8 +459,8 @@ public class RemovalService extends Service {
         String title = state.stage == RemovalState.Stage.RENAMING
                 || state.stage
                 == RemovalState.Stage.WAITING_RENAME_CONSENT
-                ? "ZiiJHayDupe is renaming"
-                : "ZiiJHayDupe is removing copies";
+                ? "Dupe by CJVFX is renaming"
+                : "Dupe by CJVFX is removing copies";
         Notification.Builder b = new Notification.Builder(
                 this, CHANNEL_PROGRESS)
                 .setSmallIcon(R.drawable.ic_tab_groups)
@@ -493,7 +493,7 @@ public class RemovalService extends Service {
                 CHANNEL_PROGRESS, "Removing copies",
                 NotificationManager.IMPORTANCE_LOW);
         progress.setDescription(
-                "Shows removal progress while ZiiJHayDupe works.");
+                "Shows removal progress while Dupe by CJVFX works.");
         nm.createNotificationChannel(progress);
         NotificationChannel result = new NotificationChannel(
                 CHANNEL_RESULT, "Scan results",

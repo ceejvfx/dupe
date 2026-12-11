@@ -43,7 +43,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * ZiiJHayDupe: finds files that are copies of each other by
+ * Dupe by CJVFX: finds files that are copies of each other by
  * name — "1. Example.mp3" and "Example.mp3" are the same song —
  * and removes the extra copies safely. One activity, four tabs
  * (Scan / Groups / History / Settings), iOS-style family design.
@@ -122,6 +122,57 @@ public class MainActivity extends Activity {
         buildShell();
         syncFromState();
         showTab(0);
+        // Family update pattern: a quiet daily check, then the
+        // one-popup-per-version offer.
+        UpdateChecker.maybeCheck(this, () -> runOnUiThread(() -> {
+            Catalogue.Entry e = UpdateChecker.pendingUpdate(this);
+            if (e != null && !UpdateChecker.popupShown(this, e.versionCode)) {
+                UpdateChecker.markPopupShown(this, e.versionCode);
+                showUpdateDialog(e);
+            }
+        }));
+    }
+
+    private void showUpdateDialog(final Catalogue.Entry entry) {
+        new AlertDialog.Builder(this)
+                .setTitle("Update found \u2014 Dupe by CJVFX "
+                        + entry.versionName)
+                .setMessage(entry.whatsNew == null
+                        || entry.whatsNew.isEmpty()
+                        ? "A newer Dupe by CJVFX is ready."
+                        : entry.whatsNew)
+                .setPositiveButton("Update now", (d, w) -> {
+                    Toast.makeText(this, "Downloading\u2026",
+                            Toast.LENGTH_SHORT).show();
+                    UpdateChecker.downloadAndInstall(this, entry,
+                            msg -> Toast.makeText(this, msg,
+                                    Toast.LENGTH_LONG).show());
+                })
+                .setNegativeButton("Later", null)
+                .setNeutralButton("Skip this version", (d, w) ->
+                        UpdateChecker.skip(this, entry.versionCode))
+                .show();
+    }
+
+    private void checkForUpdates() {
+        Toast.makeText(this, "Checking\u2026",
+                Toast.LENGTH_SHORT).show();
+        UpdateChecker.checkNow(this, (result, entry) ->
+                runOnUiThread(() -> {
+                    if (result == 0 && entry != null) {
+                        showUpdateDialog(entry);
+                    } else if (result == 1) {
+                        Toast.makeText(this,
+                                "Dupe by CJVFX is up to date.",
+                                Toast.LENGTH_SHORT).show();
+                    } else {
+                        Toast.makeText(this,
+                                "The check could not finish \u2014 "
+                                        + "no connection, or the "
+                                        + "catalogue could not be read.",
+                                Toast.LENGTH_LONG).show();
+                    }
+                }));
     }
 
     /** Pull the latest scan state (the service owns the work). */
@@ -530,7 +581,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(190));
         content.addView(mascot, mLp);
 
-        TextView title = text("ZiiJHayDupe", 30, true, color(R.attr.appInk));
+        TextView title = text("Dupe by CJVFX", 30, true, color(R.attr.appInk));
         title.setGravity(Gravity.CENTER);
         content.addView(title);
         TextView sub = text(
@@ -591,7 +642,7 @@ public class MainActivity extends Activity {
         batteryCard.addView(text("Let scans finish in the background",
                 16, true, color(R.attr.appInk)));
         batteryCard.addView(text(
-                "Allow ZiiJHayDupe to ignore battery optimization "
+                "Allow Dupe by CJVFX to ignore battery optimization "
                         + "so a long scan is not stopped while you "
                         + "use other apps.", 13, false,
                 color(R.attr.appInkSoft)));
@@ -844,7 +895,7 @@ public class MainActivity extends Activity {
             askNotificationPermissionThenScan();
         } else {
             Toast.makeText(this,
-                    "ZiiJHayDupe needs permission to see your files, "
+                    "Dupe by CJVFX needs permission to see your files, "
                             + "or pick a folder to scan instead.",
                     Toast.LENGTH_LONG).show();
         }
@@ -1774,7 +1825,7 @@ public class MainActivity extends Activity {
 
         long lifetime = prefs.getLong("lifetimeFreed", 0);
         LinearLayout total = card();
-        total.addView(text("Space freed with ZiiJHayDupe", 14, false,
+        total.addView(text("Space freed with Dupe by CJVFX", 14, false,
                 color(R.attr.appInkSoft)));
         total.addView(text(fmtSize(lifetime), 30, true,
                 color(R.attr.appInk)));
@@ -2087,7 +2138,7 @@ public class MainActivity extends Activity {
                 + "tap \u201CAllow Shizuku\u201D when it appears.\n\n"
                 + "Shizuku must be started again after every "
                 + "phone restart. If it is not running when you "
-                + "scan, ZiiJHayDupe falls back to a Normal scan "
+                + "scan, Dupe by CJVFX falls back to a Normal scan "
                 + "and tells you."
                 : "Root mode works only on a rooted phone "
                 + "(for example with Magisk).\n\n"
@@ -2095,7 +2146,7 @@ public class MainActivity extends Activity {
                 + "2. Tap \u201CCheck root\u201D and allow the "
                 + "root prompt from your root app.\n\n"
                 + "If root is not granted when you scan, "
-                + "ZiiJHayDupe falls back to a Normal scan and "
+                + "Dupe by CJVFX falls back to a Normal scan and "
                 + "tells you. Deletion in Root mode is "
                 + "permanent \u2014 there is no trash.";
         new AlertDialog.Builder(this)
@@ -2288,12 +2339,18 @@ public class MainActivity extends Activity {
 
         LinearLayout about = card();
         about.addView(text("About", 17, true, color(R.attr.appInk)));
-        about.addView(text("ZiiJHayDupe 0.9\n"
-                        + "Made by Carl Justine Dagohoy / ZiiJHayy\n\n"
+        about.addView(text("Dupe by CJVFX 0.10\n"
+                        + "Made by Carl Justine Dagohoy / CJVFX\n\n"
                         + "Free and lightweight, made for every phone. "
-                        + "No account, no internet, no tracking — "
+                        + "No account, no tracking — "
                         + "scanning happens on your phone only.",
                 14, false, color(R.attr.appInkSoft)));
+        TextView checkUpdates = text("Check for updates", 15, true,
+                color(R.attr.appAccent));
+        checkUpdates.setPadding(0, dp(14), 0, dp(2));
+        checkUpdates.setOnClickListener(v -> checkForUpdates());
+        UiAnim.pressable(checkUpdates);
+        about.addView(checkUpdates);
         content.addView(about);
 
         // Clean-up history lives here now that Clean names has
@@ -2303,7 +2360,7 @@ public class MainActivity extends Activity {
         histTitle.setPadding(0, dp(22), 0, 0);
         content.addView(histTitle);
         LinearLayout total = card();
-        total.addView(text("Space freed with ZiiJHayDupe", 14, false,
+        total.addView(text("Space freed with Dupe by CJVFX", 14, false,
                 color(R.attr.appInkSoft)));
         total.addView(text(fmtSize(prefs.getLong("lifetimeFreed", 0)),
                 30, true, color(R.attr.appInk)));

@@ -305,7 +305,7 @@ public class ScanService extends Service {
                 CHANNEL_SCAN, "Scanning",
                 NotificationManager.IMPORTANCE_LOW);
         scan.setDescription(
-                "Shows scan progress while ZiiJHayDupe works.");
+                "Shows scan progress while Dupe by CJVFX works.");
         nm.createNotificationChannel(scan);
         NotificationChannel result = new NotificationChannel(
                 CHANNEL_RESULT, "Scan results",
@@ -333,7 +333,7 @@ public class ScanService extends Service {
         Notification.Builder b = new Notification.Builder(
                 this, CHANNEL_SCAN)
                 .setSmallIcon(R.drawable.ic_tab_scan)
-                .setContentTitle("ZiiJHayDupe is scanning")
+                .setContentTitle("Dupe by CJVFX is scanning")
                 .setContentText(text)
                 .setContentIntent(openAppIntent())
                 .setOngoing(true)

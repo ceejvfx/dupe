@@ -15,7 +15,7 @@ import android.view.View;
 import android.view.animation.LinearInterpolator;
 
 /**
- * The family mini mascot in ZiiJHayDupe, drawn from her bundled
+ * The family mini mascot in Dupe by CJVFX, drawn from her bundled
  * portraits with canvas transforms. Twin file cards float beside
  * her — the duplicates. While scanning they shuffle under a
  * magnifier ring; when the clean-up is done one card stays with

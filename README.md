@@ -1,6 +1,4 @@
-# ZiiJHayDupe
-
-<p align="center"><img src="docs/banner.png" alt="ZiiJHayDupe banner" width="100%"></p>
+# Dupe by CJVFX
 
 Finds copies of the same file — even when one is called
 "1. Example.mp3" and the other "Example.mp3" — and removes the
@@ -30,7 +28,7 @@ names ("27. You Don't Know Me.mp3" → "You Don't Know Me.mp3").
   storage, plus any folder you pick. No root. No internet.
 - Light / Dark / Automatic, Inter, C2 miniature mascot.
 
-Made by Carl Justine Dagohoy / ZiiJHayy. Free and lightweight,
+Made by Carl Justine Dagohoy / CJVFX. Free and lightweight,
 made for every phone. Android 8.0+.
 
 Build: `sh build/manual/build.sh` (manual toolchain; the Gradle
