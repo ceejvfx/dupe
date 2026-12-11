@@ -1,0 +1,2828 @@
+package com.cjd.ziijhaydupe;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.PendingIntent;
+import android.content.Intent;
+import android.content.IntentSender;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.content.res.Configuration;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.PowerManager;
+import android.provider.Settings;
+import android.provider.DocumentsContract;
+import android.provider.MediaStore;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.BaseAdapter;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.Switch;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * ZiiJHayDupe: finds files that are copies of each other by
+ * name — "1. Example.mp3" and "Example.mp3" are the same song —
+ * and removes the extra copies safely. One activity, four tabs
+ * (Scan / Groups / History / Settings), iOS-style family design.
+ */
+public class MainActivity extends Activity {
+
+    private static final int REQ_PERMS = 41;
+    private static final int REQ_FOLDER = 42;
+    private static final int REQ_TRASH = 43;
+    private static final int REQ_DELETE = 44;
+    private static final int REQ_WRITE = 45;
+    private static final int REQ_NOTIF = 46;
+
+    private SharedPreferences prefs;
+    private final ExecutorService bg = Executors.newSingleThreadExecutor();
+
+    private FrameLayout pageHost;
+    private LinearLayout tabBar;
+    private LinearLayout actionBar;
+    private TextView actionText;
+    private final TextView[] tabLabels = new TextView[4];
+    private final ImageView[] tabIcons = new ImageView[4];
+    private int currentTab = 0;
+
+    private MiniMascotView mascot;
+    private TextView scanStatus;
+    private TextView scanButton;
+    private LinearLayout folderList;
+    private TextView groupsSummary;
+    private BaseAdapter groupsAdapter;
+    /** Groups after the filter chip + sort choice are applied. */
+    private List<DupeEngine.Group> shownGroups = new ArrayList<>();
+    private LinearLayout filterChips;
+    private TextView sortLabel;
+    private BaseAdapter cleanAdapter;
+    private List<CleanCandidate> cleanShown = new ArrayList<>();
+    private List<CleanCandidate> cleanCache;
+    private List<DupeEngine.FileItem> cleanCacheFor;
+    private TextView cleanCountText;
+    private TextView renameButton;
+    private LinearLayout batteryCard;
+    private LinearLayout historyHost;
+    private TextView shizukuStatusText;
+    private TextView rootStatusText;
+    private TextView shizukuActionText;
+    private TextView privDiagText;
+
+    private volatile boolean scanning;
+    /** Bumped whenever results are replaced; stale background
+     *  regroup/filter completions from an older scan are
+     *  discarded instead of overwriting current results. */
+    private int resultsGeneration;
+    private List<DupeEngine.FileItem> scanned = new ArrayList<>();
+    private List<DupeEngine.Group> groups = new ArrayList<>();
+    private boolean hasScanned;
+    private final java.util.Set<String> cleanSelected =
+            new java.util.HashSet<>();
+    private String cleanFolderFilter;
+    private TextView removeButton;
+    // Removal/rename progress sheet (mirrors RemovalState).
+    private AlertDialog progressDialog;
+    private TextView progressPhase;
+    private TextView progressCount;
+    private TextView progressFreed;
+    private ProgressBar progressBar;
+    private TextView progressCancel;
+    private long lastSheetUpdateAt;
+
+    // ------------------------------------------------------------ setup
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        prefs = getSharedPreferences("dupe", MODE_PRIVATE);
+        applyTheme();
+        super.onCreate(savedInstanceState);
+        buildShell();
+        syncFromState();
+        showTab(0);
+    }
+
+    /** Pull the latest scan state (the service owns the work). */
+    private void syncFromState() {
+        ScanState st = ScanState.get();
+        scanning = st.scanning;
+        if (st.groups != groups || st.scanned != scanned) {
+            // New scan results: anything still computing from
+            // the old ones must not land on top of these, and
+            // the shown list/summary start from current groups.
+            resultsGeneration++;
+            shownGroups = st.groups;
+        }
+        scanned = st.scanned;
+        groups = st.groups;
+        hasScanned = st.hasScanned;
+    }
+
+    /** Write local results back so they survive recreation. */
+    private void publishResults() {
+        ScanState st = ScanState.get();
+        st.scanned = scanned;
+        st.groups = groups;
+        st.hasScanned = hasScanned;
+        cleanCache = null;
+    }
+
+    /** Regrouping thousands of files never runs on the UI thread. */
+    private void regroupInBackground(Runnable after) {
+        final List<DupeEngine.FileItem> items = scanned;
+        final boolean showSameName =
+                prefs.getBoolean("showSameName", false);
+        final DupeEngine.KeeperRule rule = keeperRule();
+        final int gen = resultsGeneration;
+        bg.execute(() -> {
+            List<DupeEngine.Group> regrouped =
+                    DupeEngine.group(items, showSameName, rule);
+            runOnUiThread(() -> {
+                if (gen != resultsGeneration || items != scanned) {
+                    return; // a newer scan already replaced these
+                }
+                groups = regrouped;
+                shownGroups = regrouped;
+                publishResults();
+                if (after != null) after.run();
+            });
+        });
+    }
+
+    private PrivShell.Mode scanMode() {
+        return PrivShell.Mode.fromPref(prefs.getInt("scanMode", 0));
+    }
+
+    private DupeEngine.KeeperRule keeperRule() {
+        return DupeEngine.KeeperRule.fromPref(
+                prefs.getInt("keeperRule", 0));
+    }
+
+    /**
+     * Keeper-rule change: re-suggest keepers for the current
+     * groups in the background, no rescan. Hand-picked keepers
+     * and other marks are preserved by the engine.
+     */
+    private void resuggestKeepersInBackground() {
+        if (!hasScanned || groups.isEmpty()) return;
+        final List<DupeEngine.Group> current = groups;
+        final DupeEngine.KeeperRule rule = keeperRule();
+        bg.execute(() -> {
+            DupeEngine.resuggestKeepers(current, rule);
+            runOnUiThread(() -> {
+                if (current != groups) return;
+                publishResults();
+                refreshGroups();
+                updateActionBar();
+            });
+        });
+    }
+
+    private final ScanState.Listener scanListener =
+            new ScanState.Listener() {
+                @Override
+                public void onScanProgress(String text) {
+                    runOnUiThread(() -> {
+                        if (scanStatus != null && scanning) {
+                            scanStatus.setText(text);
+                        }
+                    });
+                }
+
+                @Override
+                public void onScanFinished(boolean cancelled) {
+                    runOnUiThread(() -> {
+                        syncFromState();
+                        cleanCache = null;
+                        cleanSelected.clear();
+                        if (mascot != null) {
+                            mascot.setMood(groups.isEmpty()
+                                    ? MiniMascotView.Mood.IDLE
+                                    : MiniMascotView.Mood.DONE);
+                        }
+                        if (scanButton != null) {
+                            scanButton.setText("Scan for duplicates");
+                        }
+                        if (scanStatus != null) {
+                            scanStatus.setText(scanSummaryText());
+                        }
+                        updateActionBar();
+                        ScanState.get().finishUnconsumed = false;
+                        if (!groups.isEmpty() && currentTab == 0) {
+                            showTab(1);
+                        } else if (currentTab == 1
+                                || currentTab == 2) {
+                            showTab(currentTab);
+                        }
+                    });
+                }
+            };
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (mascot != null) mascot.setLifecyclePaused(false);
+        ScanState.get().setListener(scanListener);
+        RemovalState.get().setListener(removalListener);
+        if (RemovalState.get().running) {
+            // Removal kept going in the service while we were
+            // away: bring the progress sheet back.
+            showProgressSheet();
+            updateProgressSheet(true);
+            updateActionBar();
+            if (RemovalState.get().stageDoneUnconsumed) {
+                RemovalState.get().stageDoneUnconsumed = false;
+                handleRemovalStageDone(
+                        RemovalState.get().stage
+                                == RemovalState.Stage.RENAMING
+                                ? RemovalState.Stage.RENAMING
+                                : RemovalState.Stage.REMOVING);
+            }
+        }
+        boolean wasScanning = scanning;
+        syncFromState();
+        if (ScanState.get().finishUnconsumed) {
+            // Scan finished while we were in another app.
+            scanListener.onScanFinished(false);
+        } else if (scanning) {
+            if (scanButton != null) scanButton.setText("Stop scan");
+            if (scanStatus != null) {
+                scanStatus.setText(ScanState.get().progressText);
+            }
+            if (mascot != null) {
+                mascot.setMood(MiniMascotView.Mood.WORKING);
+            }
+        } else if (wasScanning) {
+            showTab(currentTab);
+        }
+        refreshBatteryCard();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (mascot != null) mascot.setLifecyclePaused(true);
+        ScanState.get().setListener(null);
+        RemovalState.get().setListener(null);
+        dismissProgressSheet();
+    }
+
+    private void applyTheme() {
+        int mode = prefs.getInt("themeMode", 0); // 0 auto 1 light 2 dark
+        boolean dark;
+        if (mode == 1) dark = false;
+        else if (mode == 2) dark = true;
+        else {
+            int night = getResources().getConfiguration().uiMode
+                    & Configuration.UI_MODE_NIGHT_MASK;
+            dark = night == Configuration.UI_MODE_NIGHT_YES;
+        }
+        setTheme(dark ? R.style.Theme_ZiiJHayDupe_Dark
+                : R.style.Theme_ZiiJHayDupe_Light);
+    }
+
+    private int dp(int v) {
+        return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    private int color(int attr) {
+        TypedValue tv = new TypedValue();
+        getTheme().resolveAttribute(attr, tv, true);
+        return tv.data;
+    }
+
+    // ------------------------------------------------------------ shell
+
+    private void buildShell() {
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(color(R.attr.appBg));
+
+        pageHost = new FrameLayout(this);
+        root.addView(pageHost, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // Floating action bar (Groups tab, above the tab pill).
+        actionBar = new LinearLayout(this);
+        actionBar.setOrientation(LinearLayout.HORIZONTAL);
+        actionBar.setGravity(Gravity.CENTER);
+        actionBar.setBackgroundResource(R.drawable.frost_bg);
+        actionBar.setPadding(dp(14), dp(10), dp(14), dp(10));
+        actionBar.setVisibility(View.GONE);
+        actionText = text("", 15, true, color(R.attr.appInk));
+        actionBar.addView(actionText, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        removeButton = pillButton("Remove", 0xFFFFFFFF,
+                color(R.attr.appError));
+        removeButton.setOnClickListener(v -> confirmRemoval());
+        actionBar.addView(removeButton);
+        FrameLayout.LayoutParams abLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        abLp.gravity = Gravity.BOTTOM;
+        abLp.setMargins(dp(16), 0, dp(16), dp(96));
+        root.addView(actionBar, abLp);
+
+        // Floating frosted pill tab bar.
+        tabBar = new LinearLayout(this);
+        tabBar.setOrientation(LinearLayout.HORIZONTAL);
+        tabBar.setBackgroundResource(R.drawable.frost_bg);
+        tabBar.setPadding(dp(8), dp(8), dp(8), dp(8));
+        String[] names = {"Scan", "Groups", "Clean", "Settings"};
+        int[] icons = {R.drawable.ic_tab_scan, R.drawable.ic_tab_groups,
+                R.drawable.ic_tab_clean, R.drawable.ic_tab_settings};
+        for (int i = 0; i < 4; i++) {
+            final int idx = i;
+            LinearLayout cell = new LinearLayout(this);
+            cell.setOrientation(LinearLayout.VERTICAL);
+            cell.setGravity(Gravity.CENTER);
+            cell.setPadding(0, dp(4), 0, dp(2));
+            ImageView icon = new ImageView(this);
+            icon.setImageResource(icons[i]);
+            cell.addView(icon, new LinearLayout.LayoutParams(dp(26), dp(26)));
+            TextView label = text(names[i], 11, false, color(R.attr.appInkSoft));
+            label.setGravity(Gravity.CENTER);
+            cell.addView(label);
+            cell.setOnClickListener(v -> showTab(idx));
+            tabIcons[i] = icon;
+            tabLabels[i] = label;
+            tabBar.addView(cell, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        FrameLayout.LayoutParams tbLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        tbLp.gravity = Gravity.BOTTOM;
+        tbLp.setMargins(dp(16), 0, dp(16), dp(20));
+        root.addView(tabBar, tbLp);
+
+        setContentView(root);
+    }
+
+    private void showTab(int idx) {
+        currentTab = idx;
+        for (int i = 0; i < 4; i++) {
+            boolean sel = i == idx;
+            int c = sel ? color(R.attr.appAccent) : color(R.attr.appInkSoft);
+            tabIcons[i].setColorFilter(c);
+            tabLabels[i].setTextColor(c);
+            tabLabels[i].setTypeface(null,
+                    sel ? Typeface.BOLD : Typeface.NORMAL);
+        }
+        pageHost.removeAllViews();
+        View page;
+        switch (idx) {
+            case 1: page = buildGroupsPage(); break;
+            case 2: page = buildCleanPage(); break;
+            case 3: page = buildSettingsPage(); break;
+            default: page = buildScanPage(); break;
+        }
+        pageHost.addView(page);
+        UiAnim.fadeIn(page);
+        updateActionBar();
+    }
+
+    private ScrollView scrollPage(LinearLayout content) {
+        ScrollView sv = new ScrollView(this);
+        sv.setFillViewport(true);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(20), dp(28), dp(20), dp(190));
+        sv.addView(content, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        sv.getViewTreeObserver().addOnScrollChangedListener(() -> {
+            if (mascot != null) mascot.setScrollPaused(true);
+            sv.removeCallbacks(scrollIdle);
+            sv.postDelayed(scrollIdle, 160);
+        });
+        return sv;
+    }
+
+    private final Runnable scrollIdle = () -> {
+        if (mascot != null) mascot.setScrollPaused(false);
+    };
+
+    // ------------------------------------------------------------ widgets
+
+    private TextView text(String s, float sp, boolean bold, int color) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
+        t.setTextColor(color);
+        if (bold) t.setTypeface(null, Typeface.BOLD);
+        return t;
+    }
+
+    private TextView pillButton(String s, int fg, int bgColor) {
+        TextView t = text(s, 15, true, fg);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(dp(18), dp(10), dp(18), dp(10));
+        android.graphics.drawable.GradientDrawable d =
+                new android.graphics.drawable.GradientDrawable();
+        d.setCornerRadius(dp(20));
+        d.setColor(bgColor);
+        t.setBackground(d);
+        UiAnim.pressable(t);
+        return t;
+    }
+
+    private LinearLayout card() {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setBackgroundResource(R.drawable.card_bg);
+        c.setPadding(dp(18), dp(16), dp(18), dp(16));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(14);
+        c.setLayoutParams(lp);
+        return c;
+    }
+
+    private View divider() {
+        View v = new View(this);
+        v.setBackgroundColor(color(R.attr.appLine));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1) / 2));
+        lp.topMargin = dp(10);
+        lp.bottomMargin = dp(10);
+        v.setLayoutParams(lp);
+        return v;
+    }
+
+    private LinearLayout switchRow(String title, String sub,
+                                   boolean initial,
+                                   java.util.function.Consumer<Boolean> onChange) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.addView(text(title, 16, false, color(R.attr.appInk)));
+        if (sub != null) {
+            texts.addView(text(sub, 13, false, color(R.attr.appInkSoft)));
+        }
+        row.addView(texts, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Switch sw = new Switch(this);
+        sw.setChecked(initial);
+        sw.setOnCheckedChangeListener((b, checked) -> onChange.accept(checked));
+        row.addView(sw);
+        row.setOnClickListener(v -> sw.setChecked(!sw.isChecked()));
+        return row;
+    }
+
+    private TextView chip(String s, int bgRes, int fgAttr) {
+        TextView t = text(s, 11, true, color(fgAttr));
+        t.setBackgroundResource(bgRes);
+        t.setPadding(dp(9), dp(3), dp(9), dp(3));
+        return t;
+    }
+
+    static String fmtSize(long bytes) {
+        if (bytes < 1024) return bytes + " B";
+        double v = bytes;
+        String[] units = {"KB", "MB", "GB", "TB"};
+        int i = -1;
+        while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+        return String.format(Locale.US, v >= 100 ? "%.0f %s" : "%.1f %s",
+                v, units[i]);
+    }
+
+    static String fmtDate(long millis) {
+        if (millis <= 0) return "date unknown";
+        return new SimpleDateFormat("d MMM yyyy", Locale.US)
+                .format(new Date(millis));
+    }
+
+    // ------------------------------------------------------------ Scan tab
+
+    private View buildScanPage() {
+        LinearLayout content = new LinearLayout(this);
+
+        mascot = new MiniMascotView(this);
+        mascot.setMood(scanning ? MiniMascotView.Mood.WORKING
+                : hasScanned && !groups.isEmpty()
+                ? MiniMascotView.Mood.DONE : MiniMascotView.Mood.IDLE);
+        LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(190));
+        content.addView(mascot, mLp);
+
+        TextView title = text("ZiiJHayDupe", 30, true, color(R.attr.appInk));
+        title.setGravity(Gravity.CENTER);
+        content.addView(title);
+        TextView sub = text(
+                "Finds copies of the same file — even when one is "
+                        + "called \u201C1. Example.mp3\u201D and the other "
+                        + "\u201CExample.mp3\u201D — and removes the extras.",
+                15, false, color(R.attr.appInkSoft));
+        sub.setGravity(Gravity.CENTER);
+        sub.setPadding(dp(8), dp(6), dp(8), 0);
+        content.addView(sub);
+
+        LinearLayout optCard = card();
+        optCard.addView(text("What to scan", 17, true, color(R.attr.appInk)));
+        optCard.addView(switchRow("Music", null,
+                prefs.getBoolean("scanMusic", true),
+                v -> prefs.edit().putBoolean("scanMusic", v).apply()));
+        optCard.addView(divider());
+        optCard.addView(switchRow("Photos", null,
+                prefs.getBoolean("scanPhotos", true),
+                v -> prefs.edit().putBoolean("scanPhotos", v).apply()));
+        optCard.addView(divider());
+        optCard.addView(switchRow("Videos", null,
+                prefs.getBoolean("scanVideos", true),
+                v -> prefs.edit().putBoolean("scanVideos", v).apply()));
+        optCard.addView(divider());
+        optCard.addView(switchRow("Downloads", null,
+                prefs.getBoolean("scanDownloads", true),
+                v -> prefs.edit().putBoolean("scanDownloads", v).apply()));
+        optCard.addView(divider());
+        optCard.addView(switchRow("Whole storage",
+                "Also look beyond media folders. Android may only "
+                        + "share part of it without extra access.",
+                prefs.getBoolean("scanWhole", false),
+                v -> prefs.edit().putBoolean("scanWhole", v).apply()));
+        content.addView(optCard);
+
+        LinearLayout folderCard = card();
+        folderCard.addView(text("Picked folders", 17, true,
+                color(R.attr.appInk)));
+        folderCard.addView(text(
+                "Add any folder to include it in the scan — useful "
+                        + "for documents and other file types.",
+                13, false, color(R.attr.appInkSoft)));
+        folderList = new LinearLayout(this);
+        folderList.setOrientation(LinearLayout.VERTICAL);
+        folderCard.addView(folderList);
+        refreshFolderList();
+        TextView addFolder = text("Add a folder", 16, true,
+                color(R.attr.appAccent));
+        addFolder.setPadding(0, dp(12), 0, dp(2));
+        addFolder.setOnClickListener(v -> pickFolder());
+        UiAnim.pressable(addFolder);
+        folderCard.addView(addFolder);
+        content.addView(folderCard);
+
+        batteryCard = card();
+        batteryCard.setVisibility(View.GONE);
+        batteryCard.addView(text("Let scans finish in the background",
+                16, true, color(R.attr.appInk)));
+        batteryCard.addView(text(
+                "Allow ZiiJHayDupe to ignore battery optimization "
+                        + "so a long scan is not stopped while you "
+                        + "use other apps.", 13, false,
+                color(R.attr.appInkSoft)));
+        LinearLayout batteryBtns = new LinearLayout(this);
+        batteryBtns.setOrientation(LinearLayout.HORIZONTAL);
+        batteryBtns.setGravity(Gravity.CENTER_VERTICAL);
+        batteryBtns.setPadding(0, dp(10), 0, 0);
+        TextView allowBtn = pillButton("Allow", 0xFFFFFFFF,
+                color(R.attr.appAccent));
+        allowBtn.setOnClickListener(v -> {
+            try {
+                Intent i = new Intent(
+                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                i.setData(Uri.parse("package:" + getPackageName()));
+                startActivity(i);
+            } catch (Exception ignored) {
+            }
+        });
+        batteryBtns.addView(allowBtn);
+        TextView dismissBtn = text("Not now", 14, true,
+                color(R.attr.appInkSoft));
+        dismissBtn.setPadding(dp(16), dp(8), dp(8), dp(8));
+        dismissBtn.setOnClickListener(v -> {
+            prefs.edit().putBoolean("batteryDismissed", true).apply();
+            batteryCard.setVisibility(View.GONE);
+        });
+        UiAnim.pressable(dismissBtn);
+        batteryBtns.addView(dismissBtn);
+        batteryCard.addView(batteryBtns);
+        content.addView(batteryCard);
+        refreshBatteryCard();
+
+        scanButton = pillButton(scanning ? "Stop scan" : "Scan for duplicates",
+                0xFFFFFFFF, color(R.attr.appAccent));
+        scanButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        scanButton.setPadding(dp(18), dp(15), dp(18), dp(15));
+        LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        sbLp.topMargin = dp(20);
+        scanButton.setLayoutParams(sbLp);
+        scanButton.setOnClickListener(v -> {
+            if (scanning) {
+                Intent cancel = new Intent(this, ScanService.class);
+                cancel.setAction(ScanService.ACTION_CANCEL);
+                startService(cancel);
+                scanStatus.setText("Stopping\u2026");
+            } else {
+                startScan();
+            }
+        });
+        content.addView(scanButton);
+
+        scanStatus = text(scanSummaryText(), 14, false,
+                color(R.attr.appInkSoft));
+        scanStatus.setGravity(Gravity.CENTER);
+        scanStatus.setPadding(dp(8), dp(12), dp(8), 0);
+        content.addView(scanStatus);
+
+        return scrollPage(content);
+    }
+
+    private void refreshBatteryCard() {
+        if (batteryCard == null) return;
+        if (prefs.getBoolean("batteryDismissed", false)) {
+            batteryCard.setVisibility(View.GONE);
+            return;
+        }
+        // isIgnoringBatteryOptimizations() talks to the system
+        // power service; keep it off the UI thread.
+        new Thread(() -> {
+            PowerManager pm = (PowerManager)
+                    getSystemService(POWER_SERVICE);
+            boolean show = pm != null
+                    && !pm.isIgnoringBatteryOptimizations(
+                            getPackageName());
+            runOnUiThread(() -> {
+                if (batteryCard != null) {
+                    batteryCard.setVisibility(
+                            show ? View.VISIBLE : View.GONE);
+                }
+            });
+        }).start();
+    }
+
+    private String scanSummaryText() {
+        if (!hasScanned) {
+            return "Nothing is removed during a scan. You review "
+                    + "everything first, and one copy always stays.";
+        }
+        String note = ScanState.get().modeNote;
+        String noteSuffix = note == null || note.isEmpty()
+                ? "" : "\n" + note;
+        if (groups.isEmpty()) {
+            return "Last scan: " + scanned.size()
+                    + " files checked, no duplicates found."
+                    + noteSuffix;
+        }
+        long bytes = 0;
+        int marked = 0;
+        for (DupeEngine.Group g : groups) {
+            bytes += g.markedBytes();
+            marked += g.markedCount();
+        }
+        return "Last scan: " + scanned.size() + " files, "
+                + groups.size() + " duplicate groups, " + marked
+                + " extra copies (" + fmtSize(bytes)
+                + "). Open the Groups tab to review."
+                + noteSuffix;
+    }
+
+    private List<Uri> safTrees() {
+        List<Uri> out = new ArrayList<>();
+        String saved = prefs.getString("safTrees", "");
+        if (saved != null && !saved.isEmpty()) {
+            for (String s : saved.split("\n")) {
+                if (!s.trim().isEmpty()) out.add(Uri.parse(s.trim()));
+            }
+        }
+        return out;
+    }
+
+    private void refreshFolderList() {
+        if (folderList == null) return;
+        folderList.removeAllViews();
+        List<Uri> trees = safTrees();
+        if (trees.isEmpty()) {
+            TextView none = text("No folders picked yet.", 14, false,
+                    color(R.attr.appInkSoft));
+            none.setPadding(0, dp(10), 0, 0);
+            folderList.addView(none);
+            return;
+        }
+        for (Uri tree : trees) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, dp(10), 0, 0);
+            String name = tree.getLastPathSegment();
+            if (name == null) name = tree.toString();
+            name = name.replace("primary:", "Internal storage/");
+            TextView label = text(name, 15, false, color(R.attr.appInk));
+            row.addView(label, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            TextView remove = text("Remove", 14, true,
+                    color(R.attr.appError));
+            remove.setOnClickListener(v -> {
+                List<Uri> cur = safTrees();
+                cur.remove(tree);
+                saveSafTrees(cur);
+                try {
+                    getContentResolver().releasePersistableUriPermission(
+                            tree, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                    | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                } catch (Exception ignored) {
+                }
+                refreshFolderList();
+            });
+            UiAnim.pressable(remove);
+            row.addView(remove);
+            folderList.addView(row);
+        }
+    }
+
+    private void saveSafTrees(List<Uri> trees) {
+        StringBuilder sb = new StringBuilder();
+        for (Uri u : trees) sb.append(u.toString()).append('\n');
+        prefs.edit().putString("safTrees", sb.toString()).apply();
+    }
+
+    private void pickFolder() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        try {
+            startActivityForResult(i, REQ_FOLDER);
+        } catch (Exception e) {
+            Toast.makeText(this, "No folder picker on this phone.",
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private String[] neededPermissions() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            return new String[]{
+                    Manifest.permission.READ_MEDIA_AUDIO,
+                    Manifest.permission.READ_MEDIA_IMAGES,
+                    Manifest.permission.READ_MEDIA_VIDEO};
+        }
+        if (Build.VERSION.SDK_INT >= 29) {
+            return new String[]{Manifest.permission.READ_EXTERNAL_STORAGE};
+        }
+        return new String[]{
+                Manifest.permission.READ_EXTERNAL_STORAGE,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE};
+    }
+
+    private boolean hasAnyPermission() {
+        for (String p : neededPermissions()) {
+            if (checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED) {
+                return true;
+            }
+        }
+        return !safTrees().isEmpty();
+    }
+
+    private void startScan() {
+        // Shizuku/Root mode walks shared storage through the
+        // shell; it does not need the media permissions. If it
+        // turns out unavailable, the service falls back to a
+        // Normal scan and says so.
+        if (scanMode() != PrivShell.Mode.NORMAL) {
+            askNotificationPermissionThenScan();
+            return;
+        }
+        if (!hasAnyPermission()) {
+            requestPermissions(neededPermissions(), REQ_PERMS);
+            return;
+        }
+        askNotificationPermissionThenScan();
+    }
+
+    private void askNotificationPermissionThenScan() {
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(
+                        Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{
+                    Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF);
+            return;
+        }
+        runScan();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode,
+                                           String[] permissions,
+                                           int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions,
+                grantResults);
+        if (requestCode == REQ_NOTIF) {
+            // Scan either way; without the permission the
+            // progress notification just stays hidden.
+            runScan();
+            return;
+        }
+        if (requestCode != REQ_PERMS) return;
+        if (hasAnyPermission()) {
+            askNotificationPermissionThenScan();
+        } else {
+            Toast.makeText(this,
+                    "ZiiJHayDupe needs permission to see your files, "
+                            + "or pick a folder to scan instead.",
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void runScan() {
+        scanning = true;
+        if (mascot != null) mascot.setMood(MiniMascotView.Mood.WORKING);
+        if (scanButton != null) scanButton.setText("Stop scan");
+        if (scanStatus != null) scanStatus.setText("Scanning\u2026");
+
+        Intent svc = new Intent(this, ScanService.class);
+        svc.putExtra(ScanService.EXTRA_MUSIC,
+                prefs.getBoolean("scanMusic", true));
+        svc.putExtra(ScanService.EXTRA_PHOTOS,
+                prefs.getBoolean("scanPhotos", true));
+        svc.putExtra(ScanService.EXTRA_VIDEOS,
+                prefs.getBoolean("scanVideos", true));
+        svc.putExtra(ScanService.EXTRA_DOWNLOADS,
+                prefs.getBoolean("scanDownloads", true));
+        svc.putExtra(ScanService.EXTRA_WHOLE,
+                prefs.getBoolean("scanWhole", false));
+        svc.putExtra(ScanService.EXTRA_SHOW_SAME_NAME,
+                prefs.getBoolean("showSameName", false));
+        svc.putExtra(ScanService.EXTRA_KEEPER_RULE,
+                prefs.getInt("keeperRule", 0));
+        svc.putExtra(ScanService.EXTRA_SCAN_MODE,
+                prefs.getInt("scanMode", 0));
+        svc.putExtra(ScanService.EXTRA_INCLUDE_APP_DATA,
+                prefs.getBoolean("includeAppData", false));
+        svc.putExtra(ScanService.EXTRA_INCLUDE_HIDDEN,
+                prefs.getBoolean("includeHidden", false));
+        List<Uri> trees = safTrees();
+        String[] treeStrings = new String[trees.size()];
+        for (int i = 0; i < trees.size(); i++) {
+            treeStrings[i] = trees.get(i).toString();
+        }
+        svc.putExtra(ScanService.EXTRA_SAF_TREES, treeStrings);
+        // The service owns the scan from here: it keeps working
+        // in a foreground notification while other apps are used.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(svc);
+        } else {
+            startService(svc);
+        }
+    }
+
+    // ------------------------------------------------------------ Groups tab
+
+    private View buildGroupsPage() {
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(20), dp(28), dp(20), 0);
+        TextView title = text("Duplicate groups", 26, true,
+                color(R.attr.appInk));
+        content.addView(title);
+        groupsSummary = text("", 14, false, color(R.attr.appInkSoft));
+        groupsSummary.setPadding(0, dp(4), 0, 0);
+        content.addView(groupsSummary);
+
+        if (!hasScanned || groups.isEmpty()) {
+            LinearLayout c = card();
+            c.addView(text(!hasScanned ? "No scan yet"
+                            : "No duplicates found",
+                    17, true, color(R.attr.appInk)));
+            c.addView(text(!hasScanned
+                            ? "Run a scan first \u2014 duplicate groups "
+                            + "will appear here for your review."
+                            : "Checked " + scanned.size()
+                            + " files. No identical copies "
+                            + "were found. Same-name files "
+                            + "with different contents are "
+                            + "hidden unless \u201CShow more "
+                            + "matches\u201D is on in Settings.",
+                    14, false, color(R.attr.appInkSoft)));
+            content.addView(c);
+            groupsAdapter = null;
+            return content;
+        }
+
+        // Filter chips (All / Music / Photos / ...) with counts,
+        // plus a sort choice — with thousands of groups, nobody
+        // should have to scroll through everything.
+        android.widget.HorizontalScrollView chipScroll =
+                new android.widget.HorizontalScrollView(this);
+        chipScroll.setHorizontalScrollBarEnabled(false);
+        filterChips = new LinearLayout(this);
+        filterChips.setOrientation(LinearLayout.HORIZONTAL);
+        filterChips.setPadding(0, dp(12), 0, dp(2));
+        chipScroll.addView(filterChips);
+        content.addView(chipScroll);
+        rebuildFilterChips();
+
+        LinearLayout sortRow = new LinearLayout(this);
+        sortRow.setOrientation(LinearLayout.HORIZONTAL);
+        sortRow.setGravity(Gravity.CENTER_VERTICAL);
+        sortRow.setPadding(0, dp(6), 0, dp(2));
+        sortLabel = text("", 14, true, color(R.attr.appAccent));
+        sortRow.addView(sortLabel);
+        sortRow.setOnClickListener(v -> pickGroupSort());
+        UiAnim.pressable(sortRow);
+        content.addView(sortRow);
+        updateSortLabel();
+
+        applyGroupFilter();
+
+        // Recycled list: only the visible group cards exist as
+        // views, however many thousands of groups there are.
+        ListView list = new ListView(this);
+        list.setDivider(null);
+        list.setDividerHeight(0);
+        list.setCacheColorHint(0);
+        list.setClipToPadding(false);
+        list.setPadding(0, 0, 0, dp(190));
+        list.setVerticalScrollBarEnabled(false);
+        groupsAdapter = new BaseAdapter() {
+            @Override public int getCount() {
+                return shownGroups.size();
+            }
+            @Override public Object getItem(int pos) {
+                return shownGroups.get(pos);
+            }
+            @Override public long getItemId(int pos) { return pos; }
+            @Override
+            public View getView(int pos, View convertView,
+                                ViewGroup parent) {
+                LinearLayout c;
+                if (convertView instanceof LinearLayout) {
+                    c = (LinearLayout) convertView;
+                    c.removeAllViews();
+                } else {
+                    c = card();
+                }
+                fillGroupCard(c, shownGroups.get(pos));
+                return c;
+            }
+        };
+        list.setAdapter(groupsAdapter);
+        content.addView(list, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        return content;
+    }
+
+    private static final String[] GROUP_SORTS = {
+            "Biggest space first", "Most copies", "Name A\u2013Z"};
+
+    private void updateSortLabel() {
+        if (sortLabel == null) return;
+        int sort = prefs.getInt("groupSort", 0);
+        sortLabel.setText("Sort: " + GROUP_SORTS[
+                Math.max(0, Math.min(GROUP_SORTS.length - 1, sort))]
+                + "  \u25BE");
+    }
+
+    private void pickGroupSort() {
+        new AlertDialog.Builder(this)
+                .setTitle("Sort groups")
+                .setItems(GROUP_SORTS, (d, which) -> {
+                    prefs.edit().putInt("groupSort", which).apply();
+                    updateSortLabel();
+                    applyGroupFilter();
+                })
+                .show();
+    }
+
+    /** Kind of a group = kind of its keeper file. */
+    private static FileKind.Kind groupKind(DupeEngine.Group g) {
+        return FileKind.of(g.keeper().name);
+    }
+
+    private void rebuildFilterChips() {
+        if (filterChips == null) return;
+        filterChips.removeAllViews();
+        FileKind.Filter[] filters = FileKind.Filter.values();
+        int[] counts = new int[filters.length];
+        for (DupeEngine.Group g : groups) {
+            FileKind.Kind k = groupKind(g);
+            for (int i = 0; i < filters.length; i++) {
+                if (filters[i].matches(k)) counts[i]++;
+            }
+        }
+        int cur = Math.max(0, Math.min(filters.length - 1,
+                prefs.getInt("groupFilter", 0)));
+        for (int i = 0; i < filters.length; i++) {
+            final int idx = i;
+            boolean selected = i == cur;
+            TextView c = text(filters[i].label + " " + counts[i],
+                    13, selected,
+                    selected ? 0xFFFFFFFF
+                            : color(R.attr.appInkSoft));
+            c.setBackgroundResource(selected
+                    ? R.drawable.btn_primary
+                    : R.drawable.chip_same);
+            c.setPadding(dp(13), dp(7), dp(13), dp(7));
+            LinearLayout.LayoutParams lp =
+                    new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.rightMargin = dp(8);
+            c.setLayoutParams(lp);
+            c.setOnClickListener(v -> {
+                prefs.edit().putInt("groupFilter", idx).apply();
+                rebuildFilterChips();
+                applyGroupFilter();
+            });
+            UiAnim.pressable(c);
+            filterChips.addView(c);
+        }
+    }
+
+    /**
+     * Apply filter chip + sort. Filtering/sorting a few
+     * thousand group headers is trivial work, so it runs
+     * synchronously: the highlighted chip, the shown list and
+     * the summary can never disagree because a stale
+     * background result landed late. The recycled list still
+     * only redraws visible cards.
+     */
+    private void applyGroupFilter() {
+        final FileKind.Filter filter = FileKind.Filter.values()[
+                Math.max(0, Math.min(
+                        FileKind.Filter.values().length - 1,
+                        prefs.getInt("groupFilter", 0)))];
+        final int sort = prefs.getInt("groupSort", 0);
+        List<DupeEngine.Group> out = new ArrayList<>();
+        for (DupeEngine.Group g : groups) {
+            if (filter.matches(groupKind(g))) out.add(g);
+        }
+        java.util.Collections.sort(out, (a, b) -> {
+            if (sort == 1) {
+                int c = Integer.compare(
+                        b.files.size(), a.files.size());
+                if (c != 0) return c;
+                return Long.compare(
+                        b.markedBytes(), a.markedBytes());
+            }
+            if (sort == 2) {
+                return a.keeper().name.toLowerCase(Locale.ROOT)
+                        .compareTo(b.keeper().name
+                                .toLowerCase(Locale.ROOT));
+            }
+            return Long.compare(
+                    b.markedBytes(), a.markedBytes());
+        });
+        shownGroups = out;
+        if (groupsAdapter != null) {
+            groupsAdapter.notifyDataSetChanged();
+        }
+        updateGroupsSummary();
+    }
+
+    private int kindIconRes(FileKind.Kind k) {
+        switch (k) {
+            case MUSIC: return R.drawable.ic_kind_music;
+            case PHOTO: return R.drawable.ic_kind_photo;
+            case VIDEO: return R.drawable.ic_kind_video;
+            case DOCUMENT: return R.drawable.ic_kind_document;
+            case ARCHIVE: return R.drawable.ic_kind_archive;
+            case APP: return R.drawable.ic_kind_app;
+            default: return R.drawable.ic_kind_other;
+        }
+    }
+
+    /** Drawn icon + "Music \u00B7 MP3" badge. */
+    private View kindBadge(String fileName) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBackgroundResource(R.drawable.chip_same);
+        row.setPadding(dp(8), dp(3), dp(9), dp(3));
+        ImageView icon = new ImageView(this);
+        icon.setImageResource(kindIconRes(FileKind.of(fileName)));
+        icon.setColorFilter(color(R.attr.appAccent));
+        row.addView(icon, new LinearLayout.LayoutParams(
+                dp(15), dp(15)));
+        TextView label = text(FileKind.badge(fileName), 11, true,
+                color(R.attr.appAccent));
+        label.setPadding(dp(5), 0, 0, 0);
+        row.addView(label);
+        return row;
+    }
+
+    private void updateGroupsSummary() {
+        if (groupsSummary == null) return;
+        long bytes = 0;
+        int marked = 0;
+        for (DupeEngine.Group g : groups) {
+            bytes += g.markedBytes();
+            marked += g.markedCount();
+        }
+        String shownNote = shownGroups.size() != groups.size()
+                ? "Showing " + shownGroups.size() + " of "
+                + groups.size() + " groups \u00B7 "
+                : groups.size() + " groups \u00B7 ";
+        groupsSummary.setText(shownNote
+                + marked + " extra copies marked \u00B7 "
+                + fmtSize(bytes) + " to free. "
+                + "Tap a file to mark or unmark it. "
+                + "One copy in every group always stays.");
+    }
+
+    /** After a mark/keeper change: redraw visible rows only. */
+    private void refreshGroups() {
+        updateGroupsSummary();
+        if (groupsAdapter != null) {
+            groupsAdapter.notifyDataSetChanged();
+        }
+    }
+
+    private void fillGroupCard(LinearLayout c, DupeEngine.Group g) {
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView name = text(g.keeper().name, 16, true,
+                color(R.attr.appInk));
+        head.addView(name, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        View kindBadge = kindBadge(g.keeper().name);
+        LinearLayout.LayoutParams kbLp =
+                new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+        kbLp.rightMargin = dp(6);
+        kindBadge.setLayoutParams(kbLp);
+        head.addView(kindBadge);
+        TextView badge;
+        if (g.kind == DupeEngine.Kind.EXACT) {
+            badge = chip("Exact copy", R.drawable.chip_exact,
+                    R.attr.appGood);
+        } else if (g.kind == DupeEngine.Kind.SAME_NAME) {
+            badge = chip("Same name, different file",
+                    R.drawable.chip_same, R.attr.appAccent);
+        } else if (g.kind == DupeEngine.Kind.SAME_CONTENT) {
+            badge = chip("Same content, different name",
+                    R.drawable.chip_same, R.attr.appAccent);
+        } else {
+            badge = chip("Same name, different type",
+                    R.drawable.chip_weak, R.attr.appWarnInk);
+        }
+        head.addView(badge);
+        c.addView(head);
+
+        if (g.kind != DupeEngine.Kind.EXACT) {
+            TextView note = text(
+                    g.kind == DupeEngine.Kind.SAME_NAME
+                            ? "Same name, but the contents are "
+                            + "different files. Nothing is "
+                            + "marked \u2014 mark a file "
+                            + "yourself only if you are sure."
+                            : g.kind
+                                    == DupeEngine.Kind.SAME_CONTENT
+                            ? "Identical contents, but the "
+                            + "names are different \u2014 the "
+                            + "name may be what each file is "
+                            + "for (icon packs, app assets). "
+                            + "Nothing is marked \u2014 mark "
+                            + "a file yourself only if you "
+                            + "are sure."
+                            : "Same name, different file types "
+                            + "and different contents. Nothing "
+                            + "is marked \u2014 different "
+                            + "formats are often kept on "
+                            + "purpose.",
+                    13, false, color(R.attr.appInkSoft));
+            note.setPadding(0, dp(4), 0, 0);
+            c.addView(note);
+        }
+
+        for (int i = 0; i < g.files.size(); i++) {
+            final int idx = i;
+            DupeEngine.FileItem f = g.files.get(i);
+            boolean isKeeper = i == g.keeperIndex;
+            c.addView(divider());
+
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+
+            TextView circle = text(f.marked ? "\u2713" : "", 15, true,
+                    0xFFFFFFFF);
+            circle.setGravity(Gravity.CENTER);
+            android.graphics.drawable.GradientDrawable cd =
+                    new android.graphics.drawable.GradientDrawable();
+            cd.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+            cd.setColor(f.marked ? color(R.attr.appError)
+                    : color(R.attr.appSegTrack));
+            if (!f.marked) {
+                cd.setStroke(dp(1), color(R.attr.appLine));
+            }
+            circle.setBackground(cd);
+            row.addView(circle, new LinearLayout.LayoutParams(dp(28), dp(28)));
+
+            LinearLayout texts = new LinearLayout(this);
+            texts.setOrientation(LinearLayout.VERTICAL);
+            texts.setPadding(dp(12), 0, dp(8), 0);
+            TextView fname = text(f.name, 15, isKeeper,
+                    color(R.attr.appInk));
+            texts.addView(fname);
+            String meta = f.folder + " \u00B7 " + fmtSize(f.size)
+                    + " \u00B7 " + fmtDate(f.modified);
+            if (!isKeeper && g.fileIsExact(f)) {
+                meta += " \u00B7 identical content";
+            }
+            texts.addView(text(meta, 12, false, color(R.attr.appInkSoft)));
+            row.addView(texts, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            if (isKeeper) {
+                row.addView(chip("Keep", R.drawable.chip_exact,
+                        R.attr.appGood));
+            } else {
+                TextView keepBtn = text("Keep this", 13, true,
+                        color(R.attr.appAccent));
+                keepBtn.setPadding(dp(8), dp(6), dp(2), dp(6));
+                keepBtn.setOnClickListener(v -> {
+                    DupeEngine.setKeeper(g, idx);
+                    refreshGroups();
+                    updateActionBar();
+                });
+                UiAnim.pressable(keepBtn);
+                row.addView(keepBtn);
+            }
+
+            row.setOnClickListener(v -> {
+                if (!DupeEngine.toggleMarked(g, f)) {
+                    Toast.makeText(this,
+                            "One copy always stays — unmark another "
+                                    + "file first.",
+                            Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                refreshGroups();
+                updateActionBar();
+            });
+            UiAnim.pressable(row);
+            c.addView(row);
+        }
+    }
+
+    private void updateActionBar() {
+        if (actionBar == null) return;
+        int marked = 0;
+        long bytes = 0;
+        for (DupeEngine.Group g : groups) {
+            marked += g.markedCount();
+            bytes += g.markedBytes();
+        }
+        boolean show = currentTab == 1 && marked > 0;
+        actionBar.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (show) {
+            actionText.setText(marked + (marked == 1 ? " file" : " files")
+                    + " \u00B7 " + fmtSize(bytes));
+        }
+        if (removeButton != null) {
+            boolean busy = RemovalState.get().running;
+            removeButton.setEnabled(!busy);
+            removeButton.setAlpha(busy ? 0.45f : 1f);
+        }
+    }
+
+    // ------------------------------------------------------------ removal
+
+    private void confirmRemoval() {
+        if (RemovalState.get().running) return;
+        List<DupeEngine.FileItem> marked = new ArrayList<>();
+        long bytes = 0;
+        int exact = 0;
+        for (DupeEngine.Group g : groups) {
+            for (DupeEngine.FileItem f : g.files) {
+                if (f.marked) {
+                    marked.add(f);
+                    bytes += f.size;
+                    if (g.fileIsExact(f)) exact++;
+                }
+            }
+        }
+        if (marked.isEmpty()) return;
+
+        StringBuilder msg = new StringBuilder();
+        msg.append(marked.size())
+                .append(marked.size() == 1 ? " file" : " files")
+                .append(" will be removed, freeing ")
+                .append(fmtSize(bytes)).append(".\n\n");
+        msg.append(exact).append(" verified identical to the copy "
+                + "that stays");
+        if (exact < marked.size()) {
+            msg.append(", ").append(marked.size() - exact)
+                    .append(" you marked yourself in same-name "
+                            + "groups \u2014 their contents are "
+                            + "different, check those if unsure");
+        }
+        msg.append(".\n\nOne copy in every group stays. ");
+        if (prefs.getBoolean("renameKeeperClean", true)) {
+            msg.append("Kept copies are renamed to their clean "
+                    + "name (\u201CExample(2).mp3\u201D becomes "
+                    + "\u201CExample.mp3\u201D) when that name "
+                    + "is free. ");
+        }
+        boolean anyPath = false;
+        for (DupeEngine.FileItem f : marked) {
+            if (f.fromPath) anyPath = true;
+        }
+        if (anyPath) {
+            msg.append("Shizuku/Root mode deletes permanently "
+                    + "\u2014 there is no trash in this mode, and "
+                    + "removed files cannot be restored.");
+        } else if (Build.VERSION.SDK_INT >= 30) {
+            msg.append("Files go to the system trash first, so "
+                    + "you can restore them from your gallery or "
+                    + "files app for a while.");
+        } else {
+            msg.append("On this Android version removal is "
+                    + "permanent.");
+        }
+
+        new AlertDialog.Builder(this)
+                .setTitle("Remove extra copies?")
+                .setMessage(msg.toString())
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Remove", (d, w) -> doRemoval(marked))
+                .show();
+    }
+
+    private void doRemoval(List<DupeEngine.FileItem> marked) {
+        RemovalState state = RemovalState.get();
+        if (state.running || marked.isEmpty()) return;
+        state.beginRemoval(marked, scanMode());
+        showProgressSheet();
+        updateProgressSheet(true);
+        updateActionBar();
+        startRemovalService(RemovalService.ACTION_REMOVE);
+    }
+
+    private void startRemovalService(String action) {
+        Intent i = new Intent(this, RemovalService.class);
+        i.setAction(action);
+        if (Build.VERSION.SDK_INT >= 26) {
+            startForegroundService(i);
+        } else {
+            startService(i);
+        }
+    }
+
+    private final RemovalState.Listener removalListener =
+            new RemovalState.Listener() {
+                @Override
+                public void onRemovalProgress() {
+                    runOnUiThread(() -> updateProgressSheet(false));
+                }
+
+                @Override
+                public void onRemovalStageDone(
+                        RemovalState.Stage stage) {
+                    runOnUiThread(
+                            () -> handleRemovalStageDone(stage));
+                }
+            };
+
+    /** A service stage ended; drive the next step. */
+    private void handleRemovalStageDone(RemovalState.Stage stage) {
+        RemovalState state = RemovalState.get();
+        if (!state.running) return;
+        if (stage == RemovalState.Stage.RENAMING) {
+            finishRenames();
+            return;
+        }
+        // Removal stage done. Android 11+ media still needs the
+        // one system trash/delete consent, unless cancelled.
+        List<Uri> media = new ArrayList<>();
+        for (DupeEngine.FileItem f : state.marked) {
+            if (!f.fromPath && !f.fromSaf) {
+                media.add(Uri.parse(f.uriString));
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 30 && !media.isEmpty()) {
+            if (state.cancelRequested) {
+                state.cancelledCount += media.size();
+                state.done = state.total;
+                finishRemoval(false);
+            } else {
+                launchMediaConsent(media);
+            }
+        } else {
+            finishRemoval(false);
+        }
+    }
+
+    private void launchMediaConsent(List<Uri> media) {
+        RemovalState state = RemovalState.get();
+        state.stage = RemovalState.Stage.WAITING_MEDIA_CONSENT;
+        state.phase = "Waiting for your approval\u2026";
+        state.indeterminate = true;
+        showProgressSheet();
+        updateProgressSheet(true);
+        startRemovalService(RemovalService.ACTION_WAITING);
+        try {
+            PendingIntent pi = MediaStore.createTrashRequest(
+                    getContentResolver(), media, true);
+            startIntentSenderForResult(pi.getIntentSender(),
+                    REQ_TRASH, null, 0, 0, 0);
+            return;
+        } catch (Exception ignored) {
+            // Fall through to the delete request below.
+        }
+        try {
+            PendingIntent pi = MediaStore.createDeleteRequest(
+                    getContentResolver(), media);
+            startIntentSenderForResult(pi.getIntentSender(),
+                    REQ_DELETE, null, 0, 0, 0);
+        } catch (Exception e) {
+            int n = media.size();
+            state.failedCount += n;
+            state.done = state.total;
+            finishRemoval(false);
+        }
+    }
+
+    // -------------------------------------------------- progress sheet
+
+    private void showProgressSheet() {
+        if (progressDialog != null && progressDialog.isShowing()) {
+            return;
+        }
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(22), dp(20), dp(22), dp(16));
+        progressPhase = text("Removing\u2026", 19, true,
+                color(R.attr.appInk));
+        box.addView(progressPhase);
+        progressCount = text("", 15, false,
+                color(R.attr.appInkSoft));
+        progressCount.setPadding(0, dp(6), 0, 0);
+        box.addView(progressCount);
+        progressFreed = text("", 15, true, color(R.attr.appGood));
+        progressFreed.setPadding(0, dp(2), 0, dp(14));
+        box.addView(progressFreed);
+        progressBar = new ProgressBar(this, null,
+                android.R.attr.progressBarStyleHorizontal);
+        progressBar.setMax(1000);
+        progressBar.setProgressTintList(
+                android.content.res.ColorStateList.valueOf(
+                        color(R.attr.appAccent)));
+        box.addView(progressBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(8)));
+        TextView hint = text("You can switch to other apps \u2014 "
+                + "progress stays in the notification.",
+                13, false, color(R.attr.appInkSoft));
+        hint.setPadding(0, dp(12), 0, dp(14));
+        box.addView(hint);
+        progressCancel = pillButton("Cancel", color(R.attr.appError),
+                color(R.attr.appSegTrack));
+        progressCancel.setGravity(Gravity.CENTER);
+        progressCancel.setOnClickListener(v -> {
+            RemovalState state = RemovalState.get();
+            if (state.stage == RemovalState.Stage.REMOVING
+                    || state.stage == RemovalState.Stage.RENAMING) {
+                state.cancelRequested = true;
+                state.phase = "Stopping\u2026";
+                updateProgressSheet(true);
+            }
+        });
+        box.addView(progressCancel);
+        progressDialog = new AlertDialog.Builder(this)
+                .setView(box)
+                .setCancelable(false)
+                .create();
+        progressDialog.show();
+    }
+
+    private void updateProgressSheet(boolean force) {
+        RemovalState state = RemovalState.get();
+        if (!state.running) return;
+        long now = System.currentTimeMillis();
+        if (!force && now - lastSheetUpdateAt < 120
+                && state.done < state.total) {
+            return;
+        }
+        lastSheetUpdateAt = now;
+        if (progressDialog == null || !progressDialog.isShowing()) {
+            showProgressSheet();
+        }
+        if (progressPhase == null) return;
+        progressPhase.setText(state.phase);
+        boolean renaming = state.stage == RemovalState.Stage.RENAMING
+                || state.stage
+                == RemovalState.Stage.WAITING_RENAME_CONSENT;
+        progressCount.setText((renaming ? "Renaming " : "Removing ")
+                + state.done + " of " + state.total
+                + (state.total == 1 ? " file" : " files"));
+        if (state.stage == RemovalState.Stage.REMOVING
+                || state.renameFromRemoval) {
+            progressFreed.setVisibility(View.VISIBLE);
+            progressFreed.setText(fmtSize(state.freedBytes)
+                    + " freed so far");
+        } else {
+            progressFreed.setVisibility(View.GONE);
+        }
+        progressBar.setIndeterminate(state.indeterminate
+                || state.total <= 0);
+        if (state.total > 0) {
+            progressBar.setProgress((int) (1000L
+                    * Math.min(state.done, state.total)
+                    / state.total));
+        }
+        boolean cancellable =
+                (state.stage == RemovalState.Stage.REMOVING
+                        || state.stage == RemovalState.Stage.RENAMING)
+                        && !state.cancelRequested;
+        progressCancel.setVisibility(
+                cancellable ? View.VISIBLE : View.GONE);
+    }
+
+    private void dismissProgressSheet() {
+        if (progressDialog != null) {
+            try {
+                progressDialog.dismiss();
+            } catch (Exception ignored) {
+            }
+            progressDialog = null;
+        }
+    }
+
+    /** End the whole job: summary notification + sheet down. */
+    private void completeRemovalJob(String title, String summary) {
+        dismissProgressSheet();
+        Intent i = new Intent(this, RemovalService.class);
+        i.setAction(RemovalService.ACTION_FINISH);
+        i.putExtra(RemovalService.EXTRA_TITLE, title);
+        i.putExtra(RemovalService.EXTRA_TEXT, summary);
+        try {
+            startService(i);
+        } catch (Exception ignored) {
+            RemovalState state = RemovalState.get();
+            state.running = false;
+            state.stage = RemovalState.Stage.DONE;
+        }
+        updateActionBar();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode,
+                                    Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_FOLDER && resultCode == RESULT_OK
+                && data != null && data.getData() != null) {
+            Uri tree = data.getData();
+            try {
+                getContentResolver().takePersistableUriPermission(tree,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            } catch (Exception ignored) {
+            }
+            List<Uri> trees = safTrees();
+            if (!trees.contains(tree)) {
+                trees.add(tree);
+                saveSafTrees(trees);
+            }
+            refreshFolderList();
+            Toast.makeText(this, "Folder added to the scan.",
+                    Toast.LENGTH_SHORT).show();
+        } else if (requestCode == REQ_WRITE) {
+            RemovalState state = RemovalState.get();
+            if (resultCode == RESULT_OK) {
+                applyRenames();
+            } else {
+                int n = state.renameItems.size();
+                boolean fromRemoval = state.renameFromRemoval;
+                String summary = fromRemoval
+                        ? state.removalMsg
+                        + " Kept copies left with their "
+                        + "numbered names (renaming cancelled)."
+                        : "Renaming cancelled \u2014 " + n
+                        + " files left as they are.";
+                Toast.makeText(this, summary,
+                        Toast.LENGTH_LONG).show();
+                completeRemovalJob(fromRemoval
+                        ? "Removal done" : "Renaming cancelled",
+                        summary);
+                regroupInBackground(() -> {
+                    if (currentTab == 1 || currentTab == 2) {
+                        showTab(currentTab);
+                    }
+                    updateActionBar();
+                });
+            }
+        } else if (requestCode == REQ_TRASH
+                || requestCode == REQ_DELETE) {
+            RemovalState state = RemovalState.get();
+            int mediaCount = 0;
+            for (DupeEngine.FileItem f : state.marked) {
+                if (!f.fromSaf && !f.fromPath) mediaCount++;
+            }
+            if (resultCode == RESULT_OK) {
+                // The system removed/trashed the whole batch.
+                for (DupeEngine.FileItem f : state.marked) {
+                    if (!f.fromSaf && !f.fromPath
+                            && state.removedUris.add(f.uriString)) {
+                        state.removedCount++;
+                        state.freedBytes += f.size;
+                    }
+                }
+                state.done = state.total;
+                finishRemoval(requestCode == REQ_TRASH);
+            } else {
+                state.failedCount += mediaCount;
+                state.done = state.total;
+                finishRemoval(false);
+            }
+        }
+    }
+
+    /**
+     * Removal stage(s) are done; counts and freed bytes in
+     * RemovalState are the truth, including partial results
+     * after a cancel. Removed files always leave the results
+     * and the rest regroups — never stale copies on screen.
+     */
+    private void finishRemoval(boolean trashed) {
+        RemovalState state = RemovalState.get();
+        state.trashed = trashed;
+        state.phase = "Finishing\u2026";
+        state.indeterminate = true;
+        updateProgressSheet(true);
+        int removed = state.removedCount;
+        int failed = state.failedCount;
+        int cancelled = state.cancelledCount;
+        long freed = state.freedBytes;
+        boolean renameKeepers =
+                prefs.getBoolean("renameKeeperClean", true);
+
+        if (removed > 0) {
+            long lifetime = prefs.getLong("lifetimeFreed", 0) + freed;
+            String entry = System.currentTimeMillis() + "|" + removed
+                    + "|" + freed
+                    + "|" + (trashed ? "trash" : "deleted");
+            String hist = prefs.getString("history", "");
+            prefs.edit()
+                    .putLong("lifetimeFreed", lifetime)
+                    .putString("history", entry + "\n"
+                            + (hist == null ? "" : hist))
+                    .apply();
+        }
+
+        StringBuilder msg = new StringBuilder();
+        if (removed == 0 && failed > 0 && cancelled == 0) {
+            msg.append("Nothing was removed. The system did not "
+                    + "allow it, or the request was cancelled.");
+        } else {
+            msg.append(removed)
+                    .append(removed == 1 ? " file" : " files")
+                    .append(trashed ? " moved to trash" : " removed")
+                    .append(", ").append(fmtSize(freed))
+                    .append(" freed.");
+            if (failed > 0) {
+                msg.append(" ").append(failed)
+                        .append(" could not be removed.");
+            }
+            if (cancelled > 0) {
+                msg.append(" Stopped early: ").append(cancelled)
+                        .append(cancelled == 1
+                                ? " file was" : " files were")
+                        .append(" not attempted.");
+            }
+        }
+
+        // Plan kept-copy renames while groups/scanned still
+        // describe the pre-removal state. Only a fully
+        // successful removal earns renames (existing safety).
+        java.util.Set<String> gone =
+                new java.util.HashSet<>(state.removedUris);
+        DupeEngine.RenamePlan plan = new DupeEngine.RenamePlan();
+        if (removed > 0 && failed == 0 && cancelled == 0
+                && renameKeepers) {
+            plan = DupeEngine.planKeeperRenames(groups, gone, scanned);
+        }
+        if (removed > 0) {
+            List<DupeEngine.FileItem> left = new ArrayList<>();
+            for (DupeEngine.FileItem f : scanned) {
+                if (!gone.contains(f.uriString)) left.add(f);
+            }
+            scanned = left;
+            publishResults();
+        }
+
+        if (!plan.toRename.isEmpty()) {
+            java.util.Map<String, String> targets =
+                    new java.util.HashMap<>();
+            for (DupeEngine.FileItem f : plan.toRename) {
+                targets.put(f.uriString,
+                        NameNormalizer.fullCleanName(f.name));
+            }
+            state.beginRenames(plan.toRename, targets,
+                    plan.skippedCollision, true, msg.toString());
+            showProgressSheet();
+            updateProgressSheet(true);
+            startRenames();
+            return;
+        }
+        if (plan.skippedCollision > 0) {
+            msg.append(" ").append(plan.skippedCollision)
+                    .append(plan.skippedCollision == 1
+                            ? " kept copy kept its numbered name"
+                            : " kept copies kept their numbered names")
+                    .append(" because the clean name is still taken.");
+        }
+        if (renameKeepers && removed > 0
+                && (failed > 0 || cancelled > 0)) {
+            msg.append(" Kept copies were not renamed because "
+                    + "the removal did not finish cleanly.");
+        }
+        String summary = msg.toString();
+        Toast.makeText(this, summary, Toast.LENGTH_LONG).show();
+        completeRemovalJob(cancelled > 0
+                ? "Removal stopped" : "Removal done", summary);
+        regroupInBackground(() -> {
+            if (currentTab == 1) showTab(1);
+            updateActionBar();
+        });
+    }
+
+    // ------------------------------------------------------------ History tab
+
+    private View buildHistoryPage() {
+        LinearLayout content = new LinearLayout(this);
+        content.addView(text("History", 26, true, color(R.attr.appInk)));
+
+        long lifetime = prefs.getLong("lifetimeFreed", 0);
+        LinearLayout total = card();
+        total.addView(text("Space freed with ZiiJHayDupe", 14, false,
+                color(R.attr.appInkSoft)));
+        total.addView(text(fmtSize(lifetime), 30, true,
+                color(R.attr.appInk)));
+        content.addView(total);
+
+        historyHost = new LinearLayout(this);
+        historyHost.setOrientation(LinearLayout.VERTICAL);
+        content.addView(historyHost);
+        refreshHistory();
+
+        String hist = prefs.getString("history", "");
+        if (hist != null && !hist.trim().isEmpty()) {
+            TextView clear = text("Clear history", 15, true,
+                    color(R.attr.appError));
+            clear.setGravity(Gravity.CENTER);
+            clear.setPadding(0, dp(18), 0, 0);
+            clear.setOnClickListener(v -> {
+                prefs.edit().remove("history").apply();
+                showTab(3);
+            });
+            UiAnim.pressable(clear);
+            content.addView(clear);
+        }
+        return scrollPage(content);
+    }
+
+    private void refreshHistory() {
+        if (historyHost == null) return;
+        historyHost.removeAllViews();
+        String hist = prefs.getString("history", "");
+        if (hist == null || hist.trim().isEmpty()) {
+            LinearLayout c = card();
+            c.addView(text("Nothing removed yet", 17, true,
+                    color(R.attr.appInk)));
+            c.addView(text("Clean-ups you finish will be listed "
+                    + "here.", 14, false, color(R.attr.appInkSoft)));
+            historyHost.addView(c);
+            return;
+        }
+        LinearLayout c = card();
+        boolean first = true;
+        for (String line : hist.split("\n")) {
+            String[] p = line.split("\\|");
+            if (p.length < 4) continue;
+            if (!first) c.addView(divider());
+            first = false;
+            long when = 0, freed = 0;
+            int count = 0;
+            try {
+                when = Long.parseLong(p[0]);
+                count = Integer.parseInt(p[1]);
+                freed = Long.parseLong(p[2]);
+            } catch (NumberFormatException ignored) {
+            }
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout texts = new LinearLayout(this);
+            texts.setOrientation(LinearLayout.VERTICAL);
+            texts.addView(text(count + (count == 1 ? " file" : " files")
+                            + ("trash".equals(p[3])
+                            ? " moved to trash" : " removed"),
+                    15, false, color(R.attr.appInk)));
+            texts.addView(text(fmtDate(when), 12, false,
+                    color(R.attr.appInkSoft)));
+            row.addView(texts, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            if (freed > 0) {
+                row.addView(text(fmtSize(freed), 15, true,
+                        color(R.attr.appGood)));
+            }
+            c.addView(row);
+        }
+        historyHost.addView(c);
+    }
+
+    // ------------------------------------------------------------ Settings tab
+
+    /**
+     * Scan mode card: Normal (default) / Shizuku / Root, with
+     * live status, honest copy about what privileged mode does
+     * and does not speed up, and short setup guides.
+     */
+    private View buildScanModeCard() {
+        LinearLayout card = card();
+        card.addView(text("Scan mode", 17, true, color(R.attr.appInk)));
+        card.addView(text(
+                "Normal mode is already fast for music, photos, "
+                        + "videos and downloads. Shizuku or Root "
+                        + "mode scans all of shared storage "
+                        + "directly \u2014 documents and other files "
+                        + "outside Downloads are found without "
+                        + "picking folders \u2014 and deletes or "
+                        + "renames without consent dialogs. It does "
+                        + "not make checking file contents faster, "
+                        + "and deletion in these modes is permanent "
+                        + "(no trash).",
+                13, false, color(R.attr.appInkSoft)));
+
+        String[] titles = {"Normal", "Shizuku", "Root"};
+        String[] subs = {
+                "Recommended for most phones. No extra setup.",
+                "Needs the Shizuku app running. No root needed.",
+                "Needs a rooted phone."};
+        int cur = prefs.getInt("scanMode", 0);
+        for (int i = 0; i < titles.length; i++) {
+            final int modeIdx = i;
+            card.addView(divider());
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            TextView circle = text(i == cur ? "\u2713" : "",
+                    15, true, 0xFFFFFFFF);
+            circle.setGravity(Gravity.CENTER);
+            android.graphics.drawable.GradientDrawable cd =
+                    new android.graphics.drawable.GradientDrawable();
+            cd.setShape(
+                    android.graphics.drawable.GradientDrawable.OVAL);
+            cd.setColor(i == cur ? color(R.attr.appAccent)
+                    : color(R.attr.appSegTrack));
+            if (i != cur) cd.setStroke(dp(1), color(R.attr.appLine));
+            circle.setBackground(cd);
+            row.addView(circle, new LinearLayout.LayoutParams(
+                    dp(28), dp(28)));
+            LinearLayout texts = new LinearLayout(this);
+            texts.setOrientation(LinearLayout.VERTICAL);
+            texts.setPadding(dp(12), 0, 0, 0);
+            texts.addView(text(titles[i], 16, i == cur,
+                    color(R.attr.appInk)));
+            texts.addView(text(subs[i], 13, false,
+                    color(R.attr.appInkSoft)));
+            if (i == 1) {
+                shizukuStatusText = text("Checking\u2026", 13,
+                        true, color(R.attr.appAccent));
+                texts.addView(shizukuStatusText);
+            }
+            if (i == 2) {
+                rootStatusText = text("Checking\u2026", 13,
+                        true, color(R.attr.appAccent));
+                texts.addView(rootStatusText);
+            }
+            row.addView(texts, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            row.setOnClickListener(v -> {
+                if (prefs.getInt("scanMode", 0) == modeIdx) return;
+                // Changing scan mode must never clear existing
+                // results — it only affects the next scan.
+                prefs.edit().putInt("scanMode", modeIdx).apply();
+                showTab(3);
+            });
+            UiAnim.pressable(row);
+            card.addView(row);
+        }
+
+        card.addView(divider());
+        card.addView(switchRow(
+                "Include app data folders",
+                "Shizuku/Root only: also scan Android/data and "
+                        + "Android/obb. Off by default \u2014 those "
+                        + "folders belong to other apps.",
+                prefs.getBoolean("includeAppData", false),
+                v -> prefs.edit()
+                        .putBoolean("includeAppData", v).apply()));
+
+        LinearLayout btns = new LinearLayout(this);
+        btns.setOrientation(LinearLayout.HORIZONTAL);
+        btns.setPadding(0, dp(12), 0, 0);
+        shizukuActionText = text("", 14, true,
+                color(R.attr.appAccent));
+        shizukuActionText.setPadding(0, dp(6), dp(18), dp(6));
+        shizukuActionText.setOnClickListener(
+                v -> onShizukuAction());
+        UiAnim.pressable(shizukuActionText);
+        btns.addView(shizukuActionText);
+        TextView rootCheck = text("Check root", 14, true,
+                color(R.attr.appAccent));
+        rootCheck.setPadding(0, dp(6), dp(18), dp(6));
+        rootCheck.setOnClickListener(v -> {
+            if (rootStatusText != null) {
+                rootStatusText.setText("Checking\u2026");
+            }
+            bg.execute(() -> {
+                PrivShell.detectRoot(prefs);
+                runOnUiThread(this::refreshScanModeStatus);
+            });
+        });
+        UiAnim.pressable(rootCheck);
+        btns.addView(rootCheck);
+        card.addView(btns);
+
+        LinearLayout guides = new LinearLayout(this);
+        guides.setOrientation(LinearLayout.HORIZONTAL);
+        TextView g1 = text("Shizuku guide", 14, true,
+                color(R.attr.appAccent));
+        g1.setPadding(0, dp(6), dp(18), dp(6));
+        g1.setOnClickListener(v -> showModeGuide(true));
+        UiAnim.pressable(g1);
+        guides.addView(g1);
+        TextView g2 = text("Root guide", 14, true,
+                color(R.attr.appAccent));
+        g2.setPadding(0, dp(6), dp(18), dp(6));
+        g2.setOnClickListener(v -> showModeGuide(false));
+        UiAnim.pressable(g2);
+        guides.addView(g2);
+        card.addView(guides);
+
+        // Diagnostics: last privileged probe/walk result, so a
+        // failed Root/Shizuku scan can be screenshotted instead
+        // of guessed at.
+        card.addView(divider());
+        card.addView(text("Last Root/Shizuku check", 13, true,
+                color(R.attr.appInk)));
+        privDiagText = text("", 12, false,
+                color(R.attr.appInkSoft));
+        privDiagText.setTextIsSelectable(true);
+        card.addView(privDiagText);
+
+        refreshScanModeStatus();
+        return card;
+    }
+
+    private void refreshScanModeStatus() {
+        bg.execute(() -> {
+            PrivShell.ShizukuStatus st =
+                    PrivShell.shizukuStatus(this);
+            Boolean root = PrivShell.rootKnown(prefs);
+            runOnUiThread(() -> {
+                if (shizukuStatusText != null) {
+                    String t;
+                    switch (st) {
+                        case NOT_INSTALLED:
+                            t = "Shizuku app is not installed";
+                            break;
+                        case NOT_RUNNING:
+                            t = "Shizuku is installed but not running";
+                            break;
+                        case NEEDS_PERMISSION:
+                            t = "Shizuku needs your permission";
+                            break;
+                        default:
+                            t = "Ready";
+                    }
+                    shizukuStatusText.setText(t);
+                }
+                if (shizukuActionText != null) {
+                    shizukuActionText.setText(
+                            st == PrivShell.ShizukuStatus.READY
+                                    ? ""
+                                    : st == PrivShell.ShizukuStatus
+                                            .NEEDS_PERMISSION
+                                    ? "Allow Shizuku"
+                                    : st == PrivShell.ShizukuStatus
+                                            .NOT_RUNNING
+                                    ? "Open Shizuku" : "");
+                }
+                if (rootStatusText != null) {
+                    rootStatusText.setText(root == null
+                            ? "Not checked yet"
+                            : root ? "Ready" : "Not available");
+                }
+                if (privDiagText != null) {
+                    String d = prefs.getString("privDiag", "");
+                    privDiagText.setText(d == null || d.isEmpty()
+                            ? "No Root/Shizuku scan yet."
+                            : d);
+                }
+            });
+        });
+    }
+
+    private void onShizukuAction() {
+        bg.execute(() -> {
+            PrivShell.ShizukuStatus st =
+                    PrivShell.shizukuStatus(this);
+            runOnUiThread(() -> {
+                if (st == PrivShell.ShizukuStatus.NEEDS_PERMISSION) {
+                    try {
+                        rikka.shizuku.Shizuku.requestPermission(47);
+                    } catch (Exception ignored) {
+                    }
+                    // The permission dialog is Shizuku's own;
+                    // re-check shortly after.
+                    new android.os.Handler(
+                            android.os.Looper.getMainLooper())
+                            .postDelayed(
+                                    this::refreshScanModeStatus, 1500);
+                } else if (st
+                        == PrivShell.ShizukuStatus.NOT_RUNNING) {
+                    try {
+                        Intent i = getPackageManager()
+                                .getLaunchIntentForPackage(
+                                        PrivShell.SHIZUKU_PACKAGE);
+                        if (i != null) startActivity(i);
+                    } catch (Exception ignored) {
+                    }
+                }
+            });
+        });
+    }
+
+    private void showModeGuide(boolean shizuku) {
+        String title = shizuku ? "Using Shizuku mode" : "Using Root mode";
+        String msg = shizuku
+                ? "1. Install the free Shizuku app.\n\n"
+                + "2. Open Shizuku and start it. On Android 11+ "
+                + "it can start through Wireless debugging "
+                + "without a computer; follow the steps inside "
+                + "the Shizuku app.\n\n"
+                + "3. Come back here, choose Shizuku mode, and "
+                + "tap \u201CAllow Shizuku\u201D when it appears.\n\n"
+                + "Shizuku must be started again after every "
+                + "phone restart. If it is not running when you "
+                + "scan, ZiiJHayDupe falls back to a Normal scan "
+                + "and tells you."
+                : "Root mode works only on a rooted phone "
+                + "(for example with Magisk).\n\n"
+                + "1. Choose Root mode here.\n\n"
+                + "2. Tap \u201CCheck root\u201D and allow the "
+                + "root prompt from your root app.\n\n"
+                + "If root is not granted when you scan, "
+                + "ZiiJHayDupe falls back to a Normal scan and "
+                + "tells you. Deletion in Root mode is "
+                + "permanent \u2014 there is no trash.";
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setMessage(msg)
+                .setPositiveButton("Got it", null)
+                .show();
+    }
+
+    private View buildSettingsPage() {
+        LinearLayout content = new LinearLayout(this);
+        content.addView(text("Settings", 26, true, color(R.attr.appInk)));
+
+        LinearLayout appearance = card();
+        appearance.addView(text("Appearance", 17, true,
+                color(R.attr.appInk)));
+        LinearLayout seg = new LinearLayout(this);
+        seg.setOrientation(LinearLayout.HORIZONTAL);
+        seg.setBackgroundResource(R.drawable.seg_track);
+        seg.setPadding(dp(3), dp(3), dp(3), dp(3));
+        LinearLayout.LayoutParams segLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        segLp.topMargin = dp(12);
+        seg.setLayoutParams(segLp);
+        String[] modes = {"Automatic", "Light", "Dark"};
+        int cur = prefs.getInt("themeMode", 0);
+        for (int i = 0; i < 3; i++) {
+            final int mode = i;
+            TextView cell = text(modes[i], 14, i == cur,
+                    i == cur ? color(R.attr.appInk)
+                            : color(R.attr.appInkSoft));
+            cell.setGravity(Gravity.CENTER);
+            cell.setPadding(0, dp(8), 0, dp(8));
+            if (i == cur) {
+                cell.setBackgroundResource(R.drawable.seg_selected);
+            }
+            cell.setOnClickListener(v -> {
+                prefs.edit().putInt("themeMode", mode).apply();
+                recreate();
+            });
+            UiAnim.pressable(cell);
+            seg.addView(cell, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        appearance.addView(seg);
+        content.addView(appearance);
+
+        content.addView(buildScanModeCard());
+
+        LinearLayout matching = card();
+        matching.addView(text("Matching", 17, true, color(R.attr.appInk)));
+        matching.addView(switchRow(
+                "Show more matches",
+                "By default only identical files with the "
+                        + "same name count as duplicates. Turn "
+                        + "this on to also review same-name "
+                        + "files with different contents and "
+                        + "identical contents under different "
+                        + "names. They are never marked for "
+                        + "removal automatically.",
+                prefs.getBoolean("showSameName", false),
+                v -> {
+                    prefs.edit().putBoolean("showSameName", v).apply();
+                    if (hasScanned) {
+                        regroupInBackground(this::updateActionBar);
+                    }
+                }));
+        matching.addView(divider());
+        matching.addView(switchRow(
+                "Include hidden folders",
+                "Folders whose name starts with a dot (like "
+                        + "\u201C.aceself\u201D) hold app "
+                        + "backups and are skipped by default. "
+                        + "Turn this on to scan them too. "
+                        + "Applies on the next scan.",
+                prefs.getBoolean("includeHidden", false),
+                v -> prefs.edit()
+                        .putBoolean("includeHidden", v)
+                        .apply()));
+        content.addView(matching);
+
+        LinearLayout keeper = card();
+        keeper.addView(text("Keep which copy?", 17, true,
+                color(R.attr.appInk)));
+        keeper.addView(text(
+                "The copy suggested as \u201CKeep\u201D in every "
+                        + "group. You can always tap \u201CKeep "
+                        + "this\u201D on another file — groups you "
+                        + "picked by hand are not changed here.",
+                13, false, color(R.attr.appInkSoft)));
+        String[] ruleTitles = {
+                "Latest copy", "Cleanest name",
+                "Newest file", "Largest file"};
+        String[] ruleSubs = {
+                "\u201CExample(2).mp3\u201D beats "
+                        + "\u201CExample(1).mp3\u201D and "
+                        + "\u201CExample.mp3\u201D.",
+                "The plain name with no number or copy mark.",
+                "The most recently modified file.",
+                "The biggest file in the group."};
+        int curRule = prefs.getInt("keeperRule", 0);
+        for (int i = 0; i < ruleTitles.length; i++) {
+            final int ruleIdx = i;
+            keeper.addView(divider());
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            TextView circle = text(i == curRule ? "\u2713" : "",
+                    15, true, 0xFFFFFFFF);
+            circle.setGravity(Gravity.CENTER);
+            android.graphics.drawable.GradientDrawable cd =
+                    new android.graphics.drawable.GradientDrawable();
+            cd.setShape(
+                    android.graphics.drawable.GradientDrawable.OVAL);
+            cd.setColor(i == curRule ? color(R.attr.appAccent)
+                    : color(R.attr.appSegTrack));
+            if (i != curRule) {
+                cd.setStroke(dp(1), color(R.attr.appLine));
+            }
+            circle.setBackground(cd);
+            row.addView(circle, new LinearLayout.LayoutParams(
+                    dp(28), dp(28)));
+            LinearLayout texts = new LinearLayout(this);
+            texts.setOrientation(LinearLayout.VERTICAL);
+            texts.setPadding(dp(12), 0, 0, 0);
+            texts.addView(text(ruleTitles[i], 16, i == curRule,
+                    color(R.attr.appInk)));
+            texts.addView(text(ruleSubs[i], 13, false,
+                    color(R.attr.appInkSoft)));
+            row.addView(texts, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            row.setOnClickListener(v -> {
+                if (prefs.getInt("keeperRule", 0) == ruleIdx) return;
+                prefs.edit().putInt("keeperRule", ruleIdx).apply();
+                resuggestKeepersInBackground();
+                showTab(3);
+            });
+            UiAnim.pressable(row);
+            keeper.addView(row);
+        }
+        keeper.addView(divider());
+        keeper.addView(switchRow(
+                "Rename kept copy to clean name",
+                "After extra copies are removed, the kept file "
+                        + "is renamed without its number: "
+                        + "\u201CExample(2).mp3\u201D becomes "
+                        + "\u201CExample.mp3\u201D, when that name "
+                        + "is free.",
+                prefs.getBoolean("renameKeeperClean", true),
+                v -> prefs.edit()
+                        .putBoolean("renameKeeperClean", v).apply()));
+        content.addView(keeper);
+
+        LinearLayout how = card();
+        how.addView(text("How matching works", 17, true,
+                color(R.attr.appInk)));
+        how.addView(text(
+                "Only the same file counts as a duplicate: "
+                        + "identical size, identical contents, "
+                        + "and the same name. Identical contents "
+                        + "under different names (icon packs, "
+                        + "app assets) are not duplicates \u2014 "
+                        + "the name is what each file is for. "
+                        + "Files "
+                        + "up to 16 MB are checked fully; larger "
+                        + "files are checked by samples from the "
+                        + "start and end.\n\n"
+                        + "Two different songs that share a name "
+                        + "(\u201CLet Me Love You.mp3\u201D by "
+                        + "different artists) are different "
+                        + "files and are never marked for "
+                        + "removal. Turn on \u201CShow more "
+                        + "matches\u201D above to review them "
+                        + "yourself. Hidden folders are skipped "
+                        + "unless \u201CInclude hidden "
+                        + "folders\u201D is on.\n\n"
+                        + "Names are cleaned before comparing, so "
+                        + "\u201C1. Example.mp3\u201D, "
+                        + "\u201CExample(1).mp3\u201D and "
+                        + "\u201CExample.mp3\u201D are recognised "
+                        + "as copies of one name when their "
+                        + "contents match. Which copy is "
+                        + "suggested to keep follows the "
+                        + "\u201CKeep which copy?\u201D setting "
+                        + "above, and one copy in every group "
+                        + "always stays.",
+                14, false, color(R.attr.appInkSoft)));
+        content.addView(how);
+
+        LinearLayout about = card();
+        about.addView(text("About", 17, true, color(R.attr.appInk)));
+        about.addView(text("ZiiJHayDupe 0.9\n"
+                        + "Made by Carl Justine Dagohoy / ZiiJHayy\n\n"
+                        + "Free and lightweight, made for every phone. "
+                        + "No account, no internet, no tracking — "
+                        + "scanning happens on your phone only.",
+                14, false, color(R.attr.appInkSoft)));
+        content.addView(about);
+
+        // Clean-up history lives here now that Clean names has
+        // its own tab.
+        TextView histTitle = text("History", 20, true,
+                color(R.attr.appInk));
+        histTitle.setPadding(0, dp(22), 0, 0);
+        content.addView(histTitle);
+        LinearLayout total = card();
+        total.addView(text("Space freed with ZiiJHayDupe", 14, false,
+                color(R.attr.appInkSoft)));
+        total.addView(text(fmtSize(prefs.getLong("lifetimeFreed", 0)),
+                30, true, color(R.attr.appInk)));
+        content.addView(total);
+        historyHost = new LinearLayout(this);
+        historyHost.setOrientation(LinearLayout.VERTICAL);
+        content.addView(historyHost);
+        refreshHistory();
+        String hist = prefs.getString("history", "");
+        if (hist != null && !hist.trim().isEmpty()) {
+            TextView clear = text("Clear history", 15, true,
+                    color(R.attr.appError));
+            clear.setGravity(Gravity.CENTER);
+            clear.setPadding(0, dp(18), 0, 0);
+            clear.setOnClickListener(v -> {
+                prefs.edit().remove("history").apply();
+                showTab(3);
+            });
+            UiAnim.pressable(clear);
+            content.addView(clear);
+        }
+
+        return scrollPage(content);
+    }
+
+    // ------------------------------------------------------------ Clean tab
+
+    /** A file whose name starts with a track/index number. */
+    private static final class CleanCandidate {
+        final DupeEngine.FileItem file;
+        final String cleaned;
+        final boolean collision;
+
+        CleanCandidate(DupeEngine.FileItem f, String cleaned,
+                       boolean collision) {
+            this.file = f;
+            this.cleaned = cleaned;
+            this.collision = collision;
+        }
+    }
+
+    private List<CleanCandidate> cleanCandidatesCached() {
+        if (cleanCache == null || cleanCacheFor != scanned) {
+            cleanCache = cleanCandidates();
+            cleanCacheFor = scanned;
+        }
+        return cleanCache;
+    }
+
+    private List<CleanCandidate> cleanCandidates() {
+        // Existing names per folder, for collision checks.
+        java.util.Map<String, java.util.Set<String>> namesInFolder =
+                new java.util.HashMap<>();
+        for (DupeEngine.FileItem f : scanned) {
+            java.util.Set<String> set = namesInFolder.get(f.folder);
+            if (set == null) {
+                set = new java.util.HashSet<>();
+                namesInFolder.put(f.folder, set);
+            }
+            set.add(f.name.toLowerCase(Locale.ROOT));
+        }
+        List<CleanCandidate> out = new ArrayList<>();
+        java.util.Set<String> claimedTargets = new java.util.HashSet<>();
+        for (DupeEngine.FileItem f : scanned) {
+            String cleaned = NameNormalizer.cleanedName(f.name);
+            if (cleaned == null) continue;
+            String targetKey = f.folder + "|"
+                    + cleaned.toLowerCase(Locale.ROOT);
+            boolean collision =
+                    namesInFolder.get(f.folder).contains(
+                            cleaned.toLowerCase(Locale.ROOT))
+                            || claimedTargets.contains(targetKey);
+            claimedTargets.add(targetKey);
+            out.add(new CleanCandidate(f, cleaned, collision));
+        }
+        java.util.Collections.sort(out, (a, b) -> {
+            int d = a.file.folder.compareToIgnoreCase(b.file.folder);
+            return d != 0 ? d
+                    : a.file.name.compareToIgnoreCase(b.file.name);
+        });
+        return out;
+    }
+
+    private View buildCleanPage() {
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(20), dp(28), dp(20), 0);
+        content.addView(text("Clean names", 26, true,
+                color(R.attr.appInk)));
+        TextView sub = text(
+                "Removes the track number at the start of a name: "
+                        + "\u201C27. You Don\u2019t Know Me.mp3\u201D "
+                        + "becomes \u201CYou Don\u2019t Know Me.mp3\u201D. "
+                        + "The rest of the name is kept exactly.",
+                14, false, color(R.attr.appInkSoft));
+        sub.setPadding(0, dp(4), 0, 0);
+        content.addView(sub);
+
+        if (!hasScanned) {
+            LinearLayout c = card();
+            c.addView(text("No scan yet", 17, true, color(R.attr.appInk)));
+            c.addView(text("Run a scan first \u2014 files with numbers "
+                    + "at the start of their names will be listed "
+                    + "here.", 14, false, color(R.attr.appInkSoft)));
+            content.addView(c);
+            cleanAdapter = null;
+            return content;
+        }
+
+        List<CleanCandidate> all = cleanCandidatesCached();
+        if (all.isEmpty()) {
+            LinearLayout c = card();
+            c.addView(text("All names are clean", 17, true,
+                    color(R.attr.appInk)));
+            c.addView(text("No scanned file starts with a track "
+                    + "number.", 14, false, color(R.attr.appInkSoft)));
+            content.addView(c);
+            cleanAdapter = null;
+            return content;
+        }
+
+        // Default selection: everything without a collision.
+        if (cleanSelected.isEmpty()) {
+            for (CleanCandidate cc : all) {
+                if (!cc.collision) cleanSelected.add(cc.file.uriString);
+            }
+        }
+
+        // Folder filter chips, biggest folders first, capped so
+        // hundreds of folders never slow the page down.
+        java.util.Map<String, Integer> folderCounts =
+                new java.util.HashMap<>();
+        for (CleanCandidate cc : all) {
+            Integer n = folderCounts.get(cc.file.folder);
+            folderCounts.put(cc.file.folder, n == null ? 1 : n + 1);
+        }
+        List<String> folders = new ArrayList<>(folderCounts.keySet());
+        java.util.Collections.sort(folders, (a, b) ->
+                Integer.compare(folderCounts.get(b),
+                        folderCounts.get(a)));
+        if (folders.size() > 12) {
+            folders = folders.subList(0, 12);
+        }
+        if (cleanFolderFilter != null
+                && !folderCounts.containsKey(cleanFolderFilter)) {
+            cleanFolderFilter = null;
+        }
+        if (folderCounts.size() > 1) {
+            android.widget.HorizontalScrollView hsv =
+                    new android.widget.HorizontalScrollView(this);
+            hsv.setHorizontalScrollBarEnabled(false);
+            LinearLayout chips = new LinearLayout(this);
+            chips.setOrientation(LinearLayout.HORIZONTAL);
+            chips.setPadding(0, dp(14), 0, dp(2));
+            List<String> options = new ArrayList<>();
+            options.add(null);
+            options.addAll(folders);
+            for (String folder : options) {
+                boolean sel = folder == null
+                        ? cleanFolderFilter == null
+                        : folder.equals(cleanFolderFilter);
+                TextView chipView = chip(
+                        folder == null ? "All folders" : folder,
+                        sel ? R.drawable.chip_same
+                                : R.drawable.chip_weak,
+                        sel ? R.attr.appAccent : R.attr.appInkSoft);
+                LinearLayout.LayoutParams clp =
+                        new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.WRAP_CONTENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT);
+                clp.rightMargin = dp(8);
+                chipView.setLayoutParams(clp);
+                chipView.setOnClickListener(v -> {
+                    cleanFolderFilter = folder;
+                    showTab(2);
+                });
+                UiAnim.pressable(chipView);
+                chips.addView(chipView);
+            }
+            hsv.addView(chips);
+            content.addView(hsv);
+        }
+
+        cleanShown = new ArrayList<>();
+        for (CleanCandidate cc : all) {
+            if (cleanFolderFilter == null
+                    || cleanFolderFilter.equals(cc.file.folder)) {
+                cleanShown.add(cc);
+            }
+        }
+
+        LinearLayout controls = new LinearLayout(this);
+        controls.setOrientation(LinearLayout.HORIZONTAL);
+        controls.setGravity(Gravity.CENTER_VERTICAL);
+        controls.setPadding(0, dp(14), 0, 0);
+        cleanCountText = text("", 14, false, color(R.attr.appInkSoft));
+        controls.addView(cleanCountText, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView allBtn = text("Select all", 14, true,
+                color(R.attr.appAccent));
+        allBtn.setPadding(dp(8), dp(6), dp(8), dp(6));
+        allBtn.setOnClickListener(v -> {
+            for (CleanCandidate cc : cleanShown) {
+                if (!cc.collision) cleanSelected.add(cc.file.uriString);
+            }
+            refreshCleanList();
+        });
+        UiAnim.pressable(allBtn);
+        controls.addView(allBtn);
+        TextView noneBtn = text("None", 14, true, color(R.attr.appAccent));
+        noneBtn.setPadding(dp(8), dp(6), dp(2), dp(6));
+        noneBtn.setOnClickListener(v -> {
+            for (CleanCandidate cc : cleanShown) {
+                cleanSelected.remove(cc.file.uriString);
+            }
+            refreshCleanList();
+        });
+        UiAnim.pressable(noneBtn);
+        controls.addView(noneBtn);
+        content.addView(controls);
+
+        renameButton = pillButton("", 0xFFFFFFFF,
+                color(R.attr.appAccent));
+        renameButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        renameButton.setPadding(dp(18), dp(14), dp(18), dp(14));
+        LinearLayout.LayoutParams rbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        rbLp.topMargin = dp(12);
+        renameButton.setLayoutParams(rbLp);
+        renameButton.setOnClickListener(
+                v -> confirmRenames(cleanShown));
+        content.addView(renameButton);
+
+        // Recycled list: only visible rows exist as views.
+        ListView list = new ListView(this);
+        list.setDivider(null);
+        list.setDividerHeight(0);
+        list.setCacheColorHint(0);
+        list.setClipToPadding(false);
+        list.setPadding(0, 0, 0, dp(190));
+        list.setVerticalScrollBarEnabled(false);
+        cleanAdapter = new BaseAdapter() {
+            @Override public int getCount() {
+                return cleanShown.size();
+            }
+            @Override public Object getItem(int pos) {
+                return cleanShown.get(pos);
+            }
+            @Override public long getItemId(int pos) { return pos; }
+            @Override
+            public View getView(int pos, View convertView,
+                                ViewGroup parent) {
+                LinearLayout wrap;
+                if (convertView instanceof LinearLayout) {
+                    wrap = (LinearLayout) convertView;
+                    wrap.removeAllViews();
+                } else {
+                    wrap = card();
+                }
+                wrap.addView(cleanRow(cleanShown.get(pos)));
+                return wrap;
+            }
+        };
+        list.setAdapter(cleanAdapter);
+        content.addView(list, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        updateCleanControls();
+        return content;
+    }
+
+    private void updateCleanControls() {
+        int selectedCount = 0;
+        for (CleanCandidate cc : cleanShown) {
+            if (cleanSelected.contains(cc.file.uriString)) {
+                selectedCount++;
+            }
+        }
+        if (cleanCountText != null) {
+            cleanCountText.setText(selectedCount + " of "
+                    + cleanShown.size() + " selected");
+        }
+        if (renameButton != null) {
+            renameButton.setText("Rename " + selectedCount
+                    + (selectedCount == 1 ? " file" : " files"));
+            renameButton.setEnabled(selectedCount > 0);
+            renameButton.setAlpha(selectedCount > 0 ? 1f : 0.45f);
+        }
+    }
+
+    private void refreshCleanList() {
+        updateCleanControls();
+        if (cleanAdapter != null) {
+            cleanAdapter.notifyDataSetChanged();
+        }
+    }
+
+    private View cleanRow(CleanCandidate cc) {
+        boolean selected = cleanSelected.contains(cc.file.uriString);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView circle = text(selected ? "\u2713" : "", 15, true,
+                0xFFFFFFFF);
+        circle.setGravity(Gravity.CENTER);
+        android.graphics.drawable.GradientDrawable cd =
+                new android.graphics.drawable.GradientDrawable();
+        cd.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+        cd.setColor(selected ? color(R.attr.appAccent)
+                : color(R.attr.appSegTrack));
+        if (!selected) cd.setStroke(dp(1), color(R.attr.appLine));
+        circle.setBackground(cd);
+        row.addView(circle, new LinearLayout.LayoutParams(dp(28), dp(28)));
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setPadding(dp(12), 0, dp(4), 0);
+        texts.addView(text(cc.file.name, 15, false,
+                color(R.attr.appInkSoft)));
+        texts.addView(text("\u2192 " + cc.cleaned, 15, true,
+                color(R.attr.appInk)));
+        String meta = FileKind.badge(cc.file.name) + " \u00B7 "
+                + cc.file.folder + " \u00B7 "
+                + fmtSize(cc.file.size);
+        texts.addView(text(meta, 12, false, color(R.attr.appInkSoft)));
+        if (cc.collision) {
+            TextView warn = text(
+                    "A file with the cleaned name already exists "
+                            + "here — likely a duplicate. Skipped.",
+                    12, true, color(R.attr.appWarnInk));
+            warn.setPadding(0, dp(3), 0, 0);
+            texts.addView(warn);
+            TextView open = text("Open duplicate groups", 13, true,
+                    color(R.attr.appAccent));
+            open.setPadding(0, dp(4), 0, dp(2));
+            open.setOnClickListener(v -> showTab(1));
+            UiAnim.pressable(open);
+            texts.addView(open);
+        }
+        row.addView(texts, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        row.setAlpha(cc.collision ? 0.75f : 1f);
+        row.setOnClickListener(v -> {
+            if (cc.collision) {
+                Toast.makeText(this,
+                        "Skipped: the cleaned name already exists "
+                                + "in this folder.",
+                        Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (selected) cleanSelected.remove(cc.file.uriString);
+            else cleanSelected.add(cc.file.uriString);
+            refreshCleanList();
+        });
+        UiAnim.pressable(row);
+        return row;
+    }
+
+    private void confirmRenames(List<CleanCandidate> shown) {
+        List<DupeEngine.FileItem> toRename = new ArrayList<>();
+        int skipped = 0;
+        for (CleanCandidate cc : shown) {
+            if (cc.collision) {
+                skipped++;
+            } else if (cleanSelected.contains(cc.file.uriString)) {
+                toRename.add(cc.file);
+            }
+        }
+        if (toRename.isEmpty() || RemovalState.get().running) return;
+        final int skippedFinal = skipped;
+
+        String msg = toRename.size()
+                + (toRename.size() == 1 ? " file" : " files")
+                + " will be renamed, removing only the number at "
+                + "the start. Nothing is overwritten"
+                + (skipped > 0
+                ? "; " + skipped + " skipped because the cleaned "
+                + "name already exists (likely duplicates)"
+                : "")
+                + ".";
+        new AlertDialog.Builder(this)
+                .setTitle("Clean these names?")
+                .setMessage(msg)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Rename", (d, w) -> {
+                    RemovalState state = RemovalState.get();
+                    if (state.running) return;
+                    state.mode = scanMode();
+                    state.beginRenames(toRename, null,
+                            skippedFinal, false, null);
+                    showProgressSheet();
+                    updateProgressSheet(true);
+                    startRenames();
+                })
+                .show();
+    }
+
+    private void startRenames() {
+        RemovalState state = RemovalState.get();
+        if (state.renameItems.isEmpty()) return;
+        // Android 11+: one system consent for writing media files
+        // that are not ours. SAF files rename under the folder
+        // permission the user already granted.
+        if (Build.VERSION.SDK_INT >= 30) {
+            List<Uri> media = new ArrayList<>();
+            for (DupeEngine.FileItem f : state.renameItems) {
+                if (!f.fromSaf && !f.fromPath) {
+                    media.add(Uri.parse(f.uriString));
+                }
+            }
+            if (!media.isEmpty()) {
+                state.stage =
+                        RemovalState.Stage.WAITING_RENAME_CONSENT;
+                state.phase = "Waiting for your approval\u2026";
+                state.indeterminate = true;
+                showProgressSheet();
+                updateProgressSheet(true);
+                startRemovalService(RemovalService.ACTION_WAITING);
+                try {
+                    PendingIntent pi = MediaStore.createWriteRequest(
+                            getContentResolver(), media);
+                    startIntentSenderForResult(pi.getIntentSender(),
+                            REQ_WRITE, null, 0, 0, 0);
+                    return;
+                } catch (Exception ignored) {
+                    // Fall through and try directly.
+                }
+            }
+        }
+        applyRenames();
+    }
+
+    /** Hand the rename stage to the service (progress + notif). */
+    private void applyRenames() {
+        RemovalState state = RemovalState.get();
+        state.stage = RemovalState.Stage.RENAMING;
+        state.phase = state.renameFromRemoval
+                ? "Renaming kept copies\u2026" : "Renaming\u2026";
+        state.indeterminate = false;
+        state.done = 0;
+        state.total = state.renameItems.size();
+        showProgressSheet();
+        updateProgressSheet(true);
+        startRemovalService(RemovalService.ACTION_RENAME);
+    }
+
+    /** Rename stage ended in the service; reflect and report. */
+    private void finishRenames() {
+        RemovalState state = RemovalState.get();
+        int r = state.renamedCount;
+        int fl = state.renameFailedCount;
+        int skipped = state.renameSkipped;
+        boolean fromRemoval = state.renameFromRemoval;
+        boolean cancelled = state.cancelRequested;
+        // Reflect new names locally and regroup, so Groups and
+        // Clean never show stale names.
+        if (!state.newNames.isEmpty()) {
+            List<DupeEngine.FileItem> updated = new ArrayList<>();
+            for (DupeEngine.FileItem f : scanned) {
+                String nn = state.newNames.get(f.uriString);
+                if (nn == null) {
+                    updated.add(f);
+                } else {
+                    String nu = state.newUris.get(f.uriString);
+                    DupeEngine.FileItem nf =
+                            new DupeEngine.FileItem(nn,
+                                    nu != null ? nu : f.uriString,
+                                    f.folder,
+                                    f.size, f.modified,
+                                    f.fromSaf, f.fromPath,
+                                    f.identity != null
+                                    && f.identity.startsWith("msid:")
+                                    ? f.identity : null);
+                    nf.quickHash = f.quickHash;
+                    updated.add(nf);
+                }
+            }
+            scanned = updated;
+            publishResults();
+            cleanSelected.clear();
+        }
+        String msg;
+        if (fromRemoval) {
+            msg = state.removalMsg + " " + r
+                    + (r == 1 ? " kept copy" : " kept copies")
+                    + " renamed to the clean name"
+                    + (skipped > 0 ? ", " + skipped
+                    + " kept the numbered name (clean "
+                    + "name still taken)" : "")
+                    + (fl > 0 ? ", " + fl
+                    + (cancelled
+                            ? " not renamed (stopped early)"
+                            : " could not be renamed") : "")
+                    + ".";
+        } else {
+            msg = r + (r == 1 ? " file" : " files")
+                    + " renamed"
+                    + (skipped > 0 ? ", " + skipped
+                    + " skipped (name already exists)" : "")
+                    + (fl > 0 ? ", " + fl
+                    + (cancelled
+                            ? " not renamed (stopped early)"
+                            : " failed (permission)") : "")
+                    + ".";
+        }
+        Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+        if (mascot != null && r > 0) {
+            mascot.setMood(MiniMascotView.Mood.DONE);
+        }
+        completeRemovalJob(fromRemoval ? "Removal done"
+                : cancelled ? "Renaming stopped" : "Renaming done",
+                msg);
+        regroupInBackground(() -> {
+            if (currentTab == 1 || currentTab == 2) {
+                showTab(currentTab);
+            }
+            updateActionBar();
+        });
+    }
+}

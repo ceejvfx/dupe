@@ -1,0 +1,58 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Signing passwords live only in signing/keystore-info.txt
+// (never in this file). ZiiJHayDupe has its OWN key, separate
+// from the other ZiiJhay apps.
+def keyInfo = file('../signing/keystore-info.txt').text
+def storePw = (keyInfo =~ /Store password: (\S+)/)[0][1]
+def keyPw = (keyInfo =~ /Key password: (\S+)/)[0][1]
+
+android {
+    namespace 'com.cjd.ziijhaydupe'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.cjd.ziijhaydupe'
+        minSdk 26
+        targetSdk 34
+        versionCode 9
+        versionName '0.9'
+    }
+
+    signingConfigs {
+        ziijhaydupe {
+            storeFile file('../signing/ziijhaydupe.keystore')
+            storePassword storePw
+            keyAlias 'ziijhaydupe'
+            keyPassword keyPw
+        }
+    }
+
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.ziijhaydupe
+        }
+        release {
+            signingConfig signingConfigs.ziijhaydupe
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+// Optional Shizuku scan mode only; Normal mode needs none of
+// this. Same version as the sibling apps.
+dependencies {
+    implementation 'dev.rikka.shizuku:api:13.1.5'
+    implementation 'dev.rikka.shizuku:provider:13.1.5'
+}
