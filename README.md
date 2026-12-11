@@ -1,5 +1,7 @@
 # ZiiJHayDupe
 
+<p align="center"><img src="docs/banner.png" alt="ZiiJHayDupe banner" width="100%"></p>
+
 Finds copies of the same file — even when one is called
 "1. Example.mp3" and the other "Example.mp3" — and removes the
 extra copies safely. Also batch-cleans track numbers from file
