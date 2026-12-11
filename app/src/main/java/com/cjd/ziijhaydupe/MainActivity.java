@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.PendingIntent;
+import android.content.ClipData;
 import android.content.Intent;
 import android.content.IntentSender;
 import android.content.SharedPreferences;
@@ -50,6 +51,10 @@ import java.util.concurrent.Executors;
  */
 public class MainActivity extends Activity {
 
+    /** QS tile tap: open and start a scan. */
+    public static final String ACTION_QS_SCAN =
+            "com.cjd.ziijhaydupe.ACTION_QS_SCAN";
+
     private static final int REQ_PERMS = 41;
     private static final int REQ_FOLDER = 42;
     private static final int REQ_TRASH = 43;
@@ -92,6 +97,12 @@ public class MainActivity extends Activity {
     private TextView privDiagText;
 
     private volatile boolean scanning;
+    private boolean isDark;
+    /** Files/folders shared to Dupe, waiting for the scan. */
+    private final List<Uri> pendingShared = new ArrayList<>();
+    /** Notification permission asked for the schedule, not
+     *  for a scan that should start right away. */
+    private boolean notifForSchedule;
     /** Bumped whenever results are replaced; stale background
      *  regroup/filter completions from an older scan are
      *  discarded instead of overwriting current results. */
@@ -117,11 +128,15 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         prefs = getSharedPreferences("dupe", MODE_PRIVATE);
+        UiAnim.userEnabled =
+                prefs.getBoolean("animations", true);
         applyTheme();
         super.onCreate(savedInstanceState);
         buildShell();
         syncFromState();
         showTab(0);
+        maybeShowWhatsNew();
+        handleLaunchIntent(getIntent());
         // Family update pattern: a quiet daily check, then the
         // one-popup-per-version offer.
         UpdateChecker.maybeCheck(this, () -> runOnUiThread(() -> {
@@ -131,6 +146,99 @@ public class MainActivity extends Activity {
                 showUpdateDialog(e);
             }
         }));
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleLaunchIntent(intent);
+    }
+
+    /**
+     * Share-to-Dupe and QS-tile entry points. Both work
+     * fully offline and only start the normal
+     * review-first scan; nothing is ever deleted here.
+     */
+    private void handleLaunchIntent(Intent intent) {
+        if (intent == null) return;
+        String action = intent.getAction();
+        if (ACTION_QS_SCAN.equals(action)) {
+            if (!scanning) startScan();
+            return;
+        }
+        if (Intent.ACTION_SEND.equals(action)
+                || Intent.ACTION_SEND_MULTIPLE.equals(action)) {
+            List<Uri> shared = extractSharedUris(intent);
+            if (shared.isEmpty()) {
+                Toast.makeText(this,
+                        "Nothing readable was shared.",
+                        Toast.LENGTH_LONG).show();
+                return;
+            }
+            pendingShared.clear();
+            pendingShared.addAll(shared);
+            Toast.makeText(this,
+                    "Scanning shared files with your library\u2026",
+                    Toast.LENGTH_SHORT).show();
+            if (!scanning) startScan();
+        }
+    }
+
+    private List<Uri> extractSharedUris(Intent intent) {
+        List<Uri> out = new ArrayList<>();
+        try {
+            if (Intent.ACTION_SEND_MULTIPLE.equals(
+                    intent.getAction())) {
+                ArrayList<Uri> list = intent
+                        .getParcelableArrayListExtra(
+                                Intent.EXTRA_STREAM);
+                if (list != null) {
+                    for (Uri u : list) {
+                        if (u != null && !out.contains(u)) {
+                            out.add(u);
+                        }
+                    }
+                }
+            } else {
+                Uri u = intent.getParcelableExtra(
+                        Intent.EXTRA_STREAM);
+                if (u != null) out.add(u);
+            }
+            ClipData clip = intent.getClipData();
+            if (clip != null) {
+                for (int i = 0; i < clip.getItemCount(); i++) {
+                    Uri u = clip.getItemAt(i).getUri();
+                    if (u != null && !out.contains(u)) out.add(u);
+                }
+            }
+        } catch (Exception ignored) {
+            // A malformed share scans nothing, never crashes.
+        }
+        return out;
+    }
+
+    /** What's new, once after an update (never on install). */
+    private void maybeShowWhatsNew() {
+        long current = UpdateChecker.ownVersionCode(this);
+        long seen = prefs.getLong("whatsNewSeenCode", 0);
+        if (WhatsNew.shouldShow(seen, current)) {
+            prefs.edit().putLong("whatsNewSeenCode", current)
+                    .apply();
+            showWhatsNew();
+        } else if (seen == 0) {
+            prefs.edit().putLong("whatsNewSeenCode", current)
+                    .apply();
+        }
+    }
+
+    private void showWhatsNew() {
+        new AlertDialog.Builder(this)
+                .setTitle(WhatsNew.TITLE + " "
+                        + UpdateChecker.ownVersionName(this))
+                .setMessage(WhatsNew.BODY)
+                .setPositiveButton("Got it", null)
+                .show();
     }
 
     private void showUpdateDialog(final Catalogue.Entry entry) {
@@ -280,6 +388,7 @@ public class MainActivity extends Activity {
                             scanStatus.setText(scanSummaryText());
                         }
                         updateActionBar();
+                        if (!cancelled) Haptics.success(pageHost);
                         ScanState.get().finishUnconsumed = false;
                         if (!groups.isEmpty() && currentTab == 0) {
                             showTab(1);
@@ -350,8 +459,15 @@ public class MainActivity extends Activity {
                     & Configuration.UI_MODE_NIGHT_MASK;
             dark = night == Configuration.UI_MODE_NIGHT_YES;
         }
+        isDark = dark;
         setTheme(dark ? R.style.Theme_ZiiJHayDupe_Dark
                 : R.style.Theme_ZiiJHayDupe_Light);
+        int[] accents = {R.style.AccentBlue,
+                R.style.AccentViolet, R.style.AccentGreen,
+                R.style.AccentOrange, R.style.AccentPink};
+        int accent = AccentThemes.normalize(
+                prefs.getInt("accentTheme", 0));
+        getTheme().applyStyle(accents[accent], true);
     }
 
     private int dp(int v) {
@@ -416,7 +532,7 @@ public class MainActivity extends Activity {
             TextView label = text(names[i], 11, false, color(R.attr.appInkSoft));
             label.setGravity(Gravity.CENTER);
             cell.addView(label);
-            cell.setOnClickListener(v -> showTab(idx));
+            cell.setOnClickListener(v -> { Haptics.tick(v); showTab(idx); });
             tabIcons[i] = icon;
             tabLabels[i] = label;
             tabBar.addView(cell, new LinearLayout.LayoutParams(
@@ -433,6 +549,7 @@ public class MainActivity extends Activity {
     }
 
     private void showTab(int idx) {
+        int previousTab = currentTab;
         currentTab = idx;
         for (int i = 0; i < 4; i++) {
             boolean sel = i == idx;
@@ -451,7 +568,11 @@ public class MainActivity extends Activity {
             default: page = buildScanPage(); break;
         }
         pageHost.addView(page);
-        UiAnim.fadeIn(page);
+        if (idx != previousTab) {
+            UiAnim.slideInPage(page, idx > previousTab);
+        } else {
+            UiAnim.fadeIn(page);
+        }
         updateActionBar();
     }
 
@@ -539,7 +660,7 @@ public class MainActivity extends Activity {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         Switch sw = new Switch(this);
         sw.setChecked(initial);
-        sw.setOnCheckedChangeListener((b, checked) -> onChange.accept(checked));
+        sw.setOnCheckedChangeListener((b, checked) -> { Haptics.tick(b); onChange.accept(checked); });
         row.addView(sw);
         row.setOnClickListener(v -> sw.setChecked(!sw.isChecked()));
         return row;
@@ -592,6 +713,11 @@ public class MainActivity extends Activity {
         sub.setGravity(Gravity.CENTER);
         sub.setPadding(dp(8), dp(6), dp(8), 0);
         content.addView(sub);
+        TextView offline = text(WhatsNew.OFFLINE_LINE, 13, true,
+                color(R.attr.appAccent));
+        offline.setGravity(Gravity.CENTER);
+        offline.setPadding(dp(8), dp(10), dp(8), 0);
+        content.addView(offline);
 
         LinearLayout optCard = card();
         optCard.addView(text("What to scan", 17, true, color(R.attr.appInk)));
@@ -859,6 +985,12 @@ public class MainActivity extends Activity {
             askNotificationPermissionThenScan();
             return;
         }
+        if (!pendingShared.isEmpty()) {
+            // Shared files carry their own read grant; the
+            // library part simply finds what it may see.
+            askNotificationPermissionThenScan();
+            return;
+        }
         if (!hasAnyPermission()) {
             requestPermissions(neededPermissions(), REQ_PERMS);
             return;
@@ -885,6 +1017,10 @@ public class MainActivity extends Activity {
         super.onRequestPermissionsResult(requestCode, permissions,
                 grantResults);
         if (requestCode == REQ_NOTIF) {
+            if (notifForSchedule) {
+                notifForSchedule = false;
+                return;
+            }
             // Scan either way; without the permission the
             // progress notification just stays hidden.
             runScan();
@@ -902,6 +1038,7 @@ public class MainActivity extends Activity {
     }
 
     private void runScan() {
+        Haptics.tap(pageHost);
         scanning = true;
         if (mascot != null) mascot.setMood(MiniMascotView.Mood.WORKING);
         if (scanButton != null) scanButton.setText("Stop scan");
@@ -934,6 +1071,19 @@ public class MainActivity extends Activity {
             treeStrings[i] = trees.get(i).toString();
         }
         svc.putExtra(ScanService.EXTRA_SAF_TREES, treeStrings);
+        svc.putExtra(ScanService.EXTRA_SIMILAR_PHOTOS,
+                prefs.getBoolean("similarPhotos", false));
+        if (!pendingShared.isEmpty()) {
+            String[] sharedStrings =
+                    new String[pendingShared.size()];
+            for (int i = 0; i < pendingShared.size(); i++) {
+                sharedStrings[i] =
+                        pendingShared.get(i).toString();
+            }
+            svc.putExtra(ScanService.EXTRA_SHARED_URIS,
+                    sharedStrings);
+            pendingShared.clear();
+        }
         // The service owns the scan from here: it keeps working
         // in a foreground notification while other apps are used.
         try {
@@ -1242,6 +1392,9 @@ public class MainActivity extends Activity {
         } else if (g.kind == DupeEngine.Kind.SAME_CONTENT) {
             badge = chip("Same content, different name",
                     R.drawable.chip_same, R.attr.appAccent);
+        } else if (g.kind == DupeEngine.Kind.SIMILAR_PHOTO) {
+            badge = chip("Similar photos \u2014 review only",
+                    R.drawable.chip_weak, R.attr.appWarnInk);
         } else {
             badge = chip("Same name, different type",
                     R.drawable.chip_weak, R.attr.appWarnInk);
@@ -1251,7 +1404,14 @@ public class MainActivity extends Activity {
 
         if (g.kind != DupeEngine.Kind.EXACT) {
             TextView note = text(
-                    g.kind == DupeEngine.Kind.SAME_NAME
+                    g.kind == DupeEngine.Kind.SIMILAR_PHOTO
+                            ? "These photos look alike (burst "
+                            + "shots, resized copies), but "
+                            + "similar is not the same file. "
+                            + "Nothing is marked \u2014 review "
+                            + "them yourself and mark a file "
+                            + "only if you are sure."
+                            : g.kind == DupeEngine.Kind.SAME_NAME
                             ? "Same name, but the contents are "
                             + "different files. Nothing is "
                             + "marked \u2014 mark a file "
@@ -1322,6 +1482,7 @@ public class MainActivity extends Activity {
                         color(R.attr.appAccent));
                 keepBtn.setPadding(dp(8), dp(6), dp(2), dp(6));
                 keepBtn.setOnClickListener(v -> {
+                    Haptics.tick(v);
                     DupeEngine.setKeeper(g, idx);
                     refreshGroups();
                     updateActionBar();
@@ -1332,12 +1493,14 @@ public class MainActivity extends Activity {
 
             row.setOnClickListener(v -> {
                 if (!DupeEngine.toggleMarked(g, f)) {
+                    Haptics.reject(v);
                     Toast.makeText(this,
                             "One copy always stays — unmark another "
                                     + "file first.",
                             Toast.LENGTH_SHORT).show();
                     return;
                 }
+                Haptics.tap(v);
                 refreshGroups();
                 updateActionBar();
             });
@@ -2209,6 +2372,63 @@ public class MainActivity extends Activity {
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         }
         appearance.addView(seg);
+        appearance.addView(divider());
+        appearance.addView(text("Accent colour", 16, false,
+                color(R.attr.appInk)));
+        LinearLayout swatches = new LinearLayout(this);
+        swatches.setOrientation(LinearLayout.HORIZONTAL);
+        swatches.setPadding(0, dp(10), 0, dp(4));
+        int curAccent = AccentThemes.normalize(
+                prefs.getInt("accentTheme", 0));
+        for (int i = 0; i < AccentThemes.NAMES.length; i++) {
+            final int accentIdx = i;
+            TextView dot = text(i == curAccent ? "\u2713" : "",
+                    16, true, 0xFFFFFFFF);
+            dot.setGravity(Gravity.CENTER);
+            dot.setContentDescription(
+                    AccentThemes.NAMES[i] + " accent");
+            android.graphics.drawable.GradientDrawable gd =
+                    new android.graphics.drawable
+                            .GradientDrawable();
+            gd.setShape(android.graphics.drawable
+                    .GradientDrawable.OVAL);
+            gd.setColor(AccentThemes.SWATCH[i]);
+            if (i == curAccent) {
+                gd.setStroke(dp(3), color(R.attr.appInk));
+            }
+            dot.setBackground(gd);
+            LinearLayout.LayoutParams dotLp =
+                    new LinearLayout.LayoutParams(dp(40), dp(40));
+            dotLp.rightMargin = dp(12);
+            dot.setLayoutParams(dotLp);
+            dot.setOnClickListener(v -> {
+                if (prefs.getInt("accentTheme", 0)
+                        == accentIdx) return;
+                prefs.edit().putInt("accentTheme", accentIdx)
+                        .apply();
+                recreate();
+            });
+            UiAnim.pressable(dot);
+            swatches.addView(dot);
+        }
+        appearance.addView(swatches);
+        appearance.addView(divider());
+        appearance.addView(switchRow("Haptics",
+                "Gentle taps when you mark files, change tabs "
+                        + "or finish a scan.",
+                prefs.getBoolean("haptics", true),
+                v -> prefs.edit().putBoolean("haptics", v)
+                        .apply()));
+        appearance.addView(divider());
+        appearance.addView(switchRow("Animations",
+                "Smooth tab slides and button presses. Off "
+                        + "makes everything instant.",
+                prefs.getBoolean("animations", true),
+                v -> {
+                    prefs.edit().putBoolean("animations", v)
+                            .apply();
+                    UiAnim.userEnabled = v;
+                }));
         content.addView(appearance);
 
         content.addView(buildScanModeCard());
@@ -2243,6 +2463,19 @@ public class MainActivity extends Activity {
                 }));
         matching.addView(divider());
         matching.addView(switchRow(
+                "Similar photos (review only)",
+                "Also group photos that look alike \u2014 "
+                        + "burst shots and resized copies. "
+                        + "Similar is not the same file, so "
+                        + "nothing there is ever marked for "
+                        + "you. Applies on the next scan, "
+                        + "fully offline.",
+                prefs.getBoolean("similarPhotos", false),
+                v -> prefs.edit()
+                        .putBoolean("similarPhotos", v)
+                        .apply()));
+        matching.addView(divider());
+        matching.addView(switchRow(
                 "Include hidden folders",
                 "Folders whose name starts with a dot (like "
                         + "\u201C.aceself\u201D) hold app "
@@ -2254,6 +2487,120 @@ public class MainActivity extends Activity {
                         .putBoolean("includeHidden", v)
                         .apply()));
         content.addView(matching);
+
+        LinearLayout auto = card();
+        auto.addView(text("Scheduled scan", 17, true,
+                color(R.attr.appInk)));
+        auto.addView(text(
+                "Dupe can scan on its own and notify you when "
+                        + "duplicates are found. It only "
+                        + "notifies \u2014 it never deletes or "
+                        + "renames anything, and it works "
+                        + "offline. You review everything in "
+                        + "the app, as always.",
+                13, false, color(R.attr.appInkSoft)));
+        String[] schedLabels = {"Off", "Daily", "Weekly"};
+        int curSched = ScheduleManager.currentPref(this);
+        for (int i = 0; i < schedLabels.length; i++) {
+            final int schedIdx = i;
+            auto.addView(divider());
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            TextView circle = text(i == curSched ? "\u2713" : "",
+                    15, true, 0xFFFFFFFF);
+            circle.setGravity(Gravity.CENTER);
+            android.graphics.drawable.GradientDrawable cd =
+                    new android.graphics.drawable
+                            .GradientDrawable();
+            cd.setShape(android.graphics.drawable
+                    .GradientDrawable.OVAL);
+            cd.setColor(i == curSched
+                    ? color(R.attr.appAccent)
+                    : color(R.attr.appSegTrack));
+            if (i != curSched) {
+                cd.setStroke(dp(1), color(R.attr.appLine));
+            }
+            circle.setBackground(cd);
+            row.addView(circle, new LinearLayout.LayoutParams(
+                    dp(28), dp(28)));
+            TextView label = text(schedLabels[i], 16,
+                    i == curSched, color(R.attr.appInk));
+            label.setPadding(dp(12), 0, 0, 0);
+            row.addView(label);
+            row.setOnClickListener(v -> {
+                Haptics.tick(v);
+                prefs.edit().putInt("scheduleScan", schedIdx)
+                        .apply();
+                ScheduleManager.apply(this, schedIdx);
+                if (schedIdx != SchedulePolicy.OFF
+                        && Build.VERSION.SDK_INT >= 33
+                        && checkSelfPermission(
+                                Manifest.permission
+                                        .POST_NOTIFICATIONS)
+                                != PackageManager
+                                        .PERMISSION_GRANTED) {
+                    notifForSchedule = true;
+                    requestPermissions(new String[]{
+                            Manifest.permission
+                                    .POST_NOTIFICATIONS},
+                            REQ_NOTIF);
+                }
+                showTab(3);
+            });
+            UiAnim.pressable(row);
+            auto.addView(row);
+        }
+        long lastSched = prefs.getLong("lastScheduledScanAt", 0);
+        if (lastSched > 0) {
+            TextView last = text("Last scheduled scan: "
+                    + fmtDate(lastSched), 13, false,
+                    color(R.attr.appInkSoft));
+            last.setPadding(0, dp(10), 0, 0);
+            auto.addView(last);
+        }
+        auto.addView(divider());
+        auto.addView(text("Quick Settings tile", 16, false,
+                color(R.attr.appInk)));
+        auto.addView(text(
+                "Add the \u201CScan duplicates\u201D tile to "
+                        + "your pull-down panel to start a scan "
+                        + "in one tap.",
+                13, false, color(R.attr.appInkSoft)));
+        if (Build.VERSION.SDK_INT >= 33) {
+            TextView addTile = text("Add tile", 15, true,
+                    color(R.attr.appAccent));
+            addTile.setPadding(0, dp(10), 0, dp(2));
+            addTile.setOnClickListener(v -> {
+                try {
+                    android.app.StatusBarManager sbm =
+                            (android.app.StatusBarManager)
+                                    getSystemService(
+                                            STATUS_BAR_SERVICE);
+                    if (sbm != null) {
+                        sbm.requestAddTileService(
+                                new android.content.ComponentName(
+                                        this,
+                                        ScanTileService.class),
+                                "Scan duplicates",
+                                android.graphics.drawable.Icon
+                                        .createWithResource(this,
+                                                R.drawable
+                                                        .ic_tab_scan),
+                                getMainExecutor(),
+                                result -> { });
+                    }
+                } catch (Exception e) {
+                    Toast.makeText(this,
+                            "Add it from the pull-down "
+                                    + "panel's edit button.",
+                            Toast.LENGTH_LONG).show();
+                }
+            });
+            UiAnim.pressable(addTile);
+            auto.addView(addTile);
+        }
+        content.addView(auto);
 
         LinearLayout keeper = card();
         keeper.addView(text("Keep which copy?", 17, true,
@@ -2369,9 +2716,43 @@ public class MainActivity extends Activity {
                         + UpdateChecker.ownVersionName(this) + "\n"
                         + "Made by Carl Justine Dagohoy / CJVFX\n\n"
                         + "Free and lightweight, made for every phone. "
-                        + "No account, no tracking — "
-                        + "scanning happens on your phone only.",
+                        + "No account, no tracking \u2014 "
+                        + "scanning happens on your phone only.\n\n"
+                        + WhatsNew.OFFLINE_LINE + ". "
+                        + WhatsNew.OFFLINE_DETAIL,
                 14, false, color(R.attr.appInkSoft)));
+        TextView whatsNew = text("What's new", 15, true,
+                color(R.attr.appAccent));
+        whatsNew.setPadding(0, dp(14), 0, dp(2));
+        whatsNew.setOnClickListener(v -> showWhatsNew());
+        UiAnim.pressable(whatsNew);
+        about.addView(whatsNew);
+        if (CrashReporter.hasReport(this)) {
+            TextView copyCrash = text("Copy crash report",
+                    15, true, color(R.attr.appAccent));
+            copyCrash.setPadding(0, dp(12), 0, dp(2));
+            copyCrash.setOnClickListener(v -> {
+                if (CrashReporter.copyToClipboard(this)) {
+                    Haptics.success(v);
+                    Toast.makeText(this,
+                            "Crash report copied. Paste it "
+                                    + "into a message to share "
+                                    + "it.",
+                            Toast.LENGTH_LONG).show();
+                }
+            });
+            UiAnim.pressable(copyCrash);
+            about.addView(copyCrash);
+            TextView clearCrash = text("Clear crash report",
+                    15, true, color(R.attr.appError));
+            clearCrash.setPadding(0, dp(8), 0, dp(2));
+            clearCrash.setOnClickListener(v -> {
+                CrashReporter.clear(this);
+                showTab(3);
+            });
+            UiAnim.pressable(clearCrash);
+            about.addView(clearCrash);
+        }
         TextView checkUpdates = text("Check for updates", 15, true,
                 color(R.attr.appAccent));
         checkUpdates.setPadding(0, dp(14), 0, dp(2));

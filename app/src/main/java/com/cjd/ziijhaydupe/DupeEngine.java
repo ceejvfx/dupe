@@ -44,6 +44,10 @@ public final class DupeEngine {
         public final String ext;
         /** Quick hash, filled only for candidate-group members. */
         public String quickHash;
+        /** Perceptual hash for similar-photo review (never
+         *  used to pre-mark: similar is not the same file). */
+        public long perceptualHash;
+        public boolean hasPerceptualHash;
         /** User selection: true = marked for removal. */
         public boolean marked;
 
@@ -110,7 +114,11 @@ public final class DupeEngine {
         SAME_CONTENT,
         /** Same normalized name, different extensions and
          *  different content. Review only, never pre-marked. */
-        DIFF_TYPE
+        DIFF_TYPE,
+        /** Photos that look alike (perceptual hash). Similar
+         *  is NOT the same file: review only, never
+         *  pre-marked, never auto-deleted. */
+        SIMILAR_PHOTO
     }
 
     public static final class Group {

@@ -42,6 +42,11 @@ public class ScanService extends Service {
     public static final String EXTRA_SCAN_MODE = "scanMode";
     public static final String EXTRA_INCLUDE_APP_DATA = "includeAppData";
     public static final String EXTRA_INCLUDE_HIDDEN = "includeHidden";
+    /** URIs shared to Dupe from another app (files/folder). */
+    public static final String EXTRA_SHARED_URIS = "sharedUris";
+    /** Similar-photo review groups (never pre-marked). */
+    public static final String EXTRA_SIMILAR_PHOTOS =
+            "similarPhotos";
 
     private static final String CHANNEL_SCAN = "scan";
     private static final String CHANNEL_RESULT = "result";
@@ -191,6 +196,28 @@ public class ScanService extends Service {
         if (items == null) {
             items = Scanner.scan(this, opt, trees, progress);
         }
+        // Files/folders shared to Dupe join the same scan
+        // and the same exact same-name + same-content rule.
+        String[] sharedSaved =
+                intent.getStringArrayExtra(EXTRA_SHARED_URIS);
+        if (sharedSaved != null && sharedSaved.length > 0) {
+            List<Uri> shared = new ArrayList<>();
+            for (String s : sharedSaved) {
+                if (s != null && !s.isEmpty()) {
+                    shared.add(Uri.parse(s));
+                }
+            }
+            List<DupeEngine.FileItem> sharedItems =
+                    Scanner.scanShared(this, shared,
+                            includeHidden, progress);
+            items.addAll(sharedItems);
+            state.modeNote = (state.modeNote.isEmpty() ? ""
+                    : state.modeNote + " ")
+                    + "Included " + sharedItems.size()
+                    + " shared file"
+                    + (sharedItems.size() == 1 ? "" : "s")
+                    + " in this scan.";
+        }
         if (items.isEmpty() && hadPrevious) {
             // Keep the last successful results on screen.
             state.modeNote = (state.modeNote.isEmpty() ? ""
@@ -217,6 +244,30 @@ public class ScanService extends Service {
         updateProgressNotification("Grouping copies\u2026", 0, 0, true);
         List<DupeEngine.Group> found =
                 DupeEngine.group(items, showSameName, keeperRule);
+
+        // Similar photos: review-only groups appended after
+        // the exact groups. Nothing there is pre-marked —
+        // similar is not the same file.
+        if (intent.getBooleanExtra(EXTRA_SIMILAR_PHOTOS,
+                false) && !state.cancelRequested) {
+            List<DupeEngine.Group> similar =
+                    SimilarPhotos.findSimilar(this, items,
+                            found, new SimilarPhotos.Progress() {
+                                @Override
+                                public void onProgress(
+                                        String text) {
+                                    state.notifyProgress(text);
+                                    updateProgressNotification(
+                                            text, 0, 0, true);
+                                }
+
+                                @Override
+                                public boolean isCancelled() {
+                                    return state.cancelRequested;
+                                }
+                            });
+            found.addAll(similar);
+        }
 
         state.scanned = items;
         state.groups = found;

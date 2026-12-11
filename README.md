@@ -31,7 +31,21 @@ names ("27. You Don't Know Me.mp3" → "You Don't Know Me.mp3").
   storage (deletion there is permanent, and the app says
   so before it happens). Internet is used only for the
   once-a-day CJVFX update check.
-- Light / Dark / Automatic, Inter, C2 miniature mascot.
+- Works offline — online just makes it better. Scanning,
+  grouping, similar-photo review, scheduled scans and
+  removal all happen on the phone; the only internet use
+  is the optional once-a-day update check, which simply
+  skips when offline. No nagging, no blocking.
+- Similar photos (optional, off by default): perceptual
+  hash groups burst shots / resized copies for review
+  only — never pre-marked, never auto-deleted.
+- Share files or a folder to Dupe from another app to
+  scan them with your library; scheduled daily/weekly
+  scans that only notify (never delete); a Quick Settings
+  tile to start a scan; what's-new after updates; crash
+  report copy in Settings.
+- Light / Dark / Automatic, accent colours, haptics and
+  animation controls, Inter, C2 miniature mascot.
 
 Made by Carl Justine Dagohoy / CJVFX. Free and lightweight,
 made for every phone. Android 8.0+.

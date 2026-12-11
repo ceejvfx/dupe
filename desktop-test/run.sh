@@ -12,5 +12,7 @@ javac -encoding UTF-8 -d "$OUT" \
   "$SRC/DupeEngine.java" "$SRC/NameNormalizer.java" \
   "$SRC/PrivPaths.java" "$SRC/FileKind.java" \
   "$SRC/MiniJson.java" "$SRC/Catalogue.java" \
+  "$SRC/PhotoSimilarity.java" "$SRC/WhatsNew.java" \
+  "$SRC/SchedulePolicy.java" "$SRC/AccentThemes.java" \
   desktop-test/TestDupe.java
 java -cp "$OUT" TestDupe

@@ -60,4 +60,29 @@
         <item name="appSegSelected">#636366</item>
     </style>
 
+    <!-- Accent overlays (Settings -> Accent colour). Applied
+         over the Light/Dark base theme; only the accent and
+         its soft tint change, so dark mode keeps working
+         with every accent. -->
+    <style name="AccentBlue">
+        <item name="appAccent">#007AFF</item>
+        <item name="appAccentSoft">#1A007AFF</item>
+    </style>
+    <style name="AccentViolet">
+        <item name="appAccent">#7D4CFF</item>
+        <item name="appAccentSoft">#1F7D4CFF</item>
+    </style>
+    <style name="AccentGreen">
+        <item name="appAccent">#1FA855</item>
+        <item name="appAccentSoft">#1F1FA855</item>
+    </style>
+    <style name="AccentOrange">
+        <item name="appAccent">#F26A00</item>
+        <item name="appAccentSoft">#1FF26A00</item>
+    </style>
+    <style name="AccentPink">
+        <item name="appAccent">#E5488C</item>
+        <item name="appAccentSoft">#1FE5488C</item>
+    </style>
+
 </resources>

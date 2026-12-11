@@ -67,7 +67,7 @@ public final class UpdateChecker {
             return ctx.getPackageManager()
                     .getPackageInfo(ctx.getPackageName(), 0).versionName;
         } catch (Exception e) {
-            return "0.12";
+            return "0.13";
         }
     }
 

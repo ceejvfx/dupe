@@ -283,6 +283,66 @@ public class TestDupe {
         for(int i=0;i<500;i++) deep.append('[');
         for(int i=0;i<500;i++) deep.append(']');
         if(Catalogue.isCatalogue(deep.toString())){System.out.println("FAIL v12 deep json");fail++;}
+
+        // ---- v0.13 safety regressions: ONLY exact same
+        // name+content pre-marks. Same name/different
+        // content, same content/different name, and
+        // similar photos must NEVER be pre-marked.
+        List<DupeEngine.FileItem> safe=new ArrayList<>();
+        safe.add(fh("Song.mp3","s1","Music",100,1000,"hX"));
+        safe.add(fh("Song.mp3","s2","Download",200,1000,"hY")); // same name, diff content
+        safe.add(fh("icon_a.png","s3","Pack",50,1000,"hZ"));
+        safe.add(fh("icon_b.png","s4","Pack",50,1000,"hZ")); // same content, diff name
+        safe.add(fh("1. Exact.mp3","s5","Music",300,1000,"hE"));
+        safe.add(fh("Exact.mp3","s6","Download",300,1000,"hE")); // exact
+        for(DupeEngine.Group sg:DupeEngine.group(safe,true)){
+            if(sg.kind==DupeEngine.Kind.EXACT){
+                if(sg.markedCount()!=1){System.out.println("FAIL v13 exact marked="+sg.markedCount());fail++;}
+            } else if(sg.markedCount()!=0){
+                System.out.println("FAIL v13 review group pre-marked kind="+sg.kind);fail++;
+            }
+        }
+        // similar photos: near hashes group, far do not, none marked
+        int[] grad=new int[72]; int[] grad2=new int[72]; int[] flat=new int[72];
+        for(int yy=0;yy<8;yy++)for(int xx=0;xx<9;xx++){grad[yy*9+xx]=255-xx*20;grad2[yy*9+xx]=250-xx*20+(yy==0&&xx==0?-30:0);flat[yy*9+xx]=128;}
+        long ph1=PhotoSimilarity.dHash(grad), ph2=PhotoSimilarity.dHash(grad2), ph3=PhotoSimilarity.dHash(flat);
+        if(!PhotoSimilarity.similar(ph1,ph2)){System.out.println("FAIL v13 phash similar dist="+PhotoSimilarity.distance(ph1,ph2));fail++;}
+        if(PhotoSimilarity.similar(ph1,ph3)){System.out.println("FAIL v13 phash far grouped");fail++;}
+        List<DupeEngine.FileItem> pics=new ArrayList<>();
+        DupeEngine.FileItem pa=new DupeEngine.FileItem("IMG_1.jpg","p1","DCIM",1000,1000,false);
+        DupeEngine.FileItem pb=new DupeEngine.FileItem("IMG_2.jpg","p2","DCIM",900,2000,false);
+        DupeEngine.FileItem pc=new DupeEngine.FileItem("IMG_3.jpg","p3","DCIM",800,3000,false);
+        pa.perceptualHash=ph1;pa.hasPerceptualHash=true;
+        pb.perceptualHash=ph2;pb.hasPerceptualHash=true;
+        pc.perceptualHash=ph3;pc.hasPerceptualHash=true;
+        pa.marked=true; // even a stale mark must be cleared
+        pics.add(pa);pics.add(pb);pics.add(pc);
+        List<DupeEngine.Group> sim=PhotoSimilarity.groupSimilar(pics,null);
+        if(sim.size()!=1||sim.get(0).files.size()!=2){System.out.println("FAIL v13 similar groups="+sim.size());fail++;}
+        if(sim.size()==1&&(sim.get(0).kind!=DupeEngine.Kind.SIMILAR_PHOTO||sim.get(0).markedCount()!=0)){
+            System.out.println("FAIL v13 similar pre-marked");fail++;}
+        // excluded (exact-group) photos never reappear as similar
+        java.util.Set<String> excl=new java.util.HashSet<>(Arrays.asList("p1"));
+        if(!PhotoSimilarity.groupSimilar(pics,excl).isEmpty()){System.out.println("FAIL v13 similar exclude");fail++;}
+        // resuggest/setKeeper on similar group never auto-marks
+        if(sim.size()==1){
+            DupeEngine.resuggestKeepers(sim,DupeEngine.KeeperRule.NEWEST_FILE);
+            DupeEngine.setKeeper(sim.get(0),1);
+            if(sim.get(0).markedCount()!=0){System.out.println("FAIL v13 similar keeper auto-mark");fail++;}
+        }
+        // what's-new: only after an update, never fresh/same
+        if(WhatsNew.shouldShow(0,13)||WhatsNew.shouldShow(13,13)||!WhatsNew.shouldShow(12,13)){
+            System.out.println("FAIL v13 whatsnew");fail++;}
+        if(!WhatsNew.OFFLINE_LINE.contains("Works offline")){System.out.println("FAIL v13 offline line");fail++;}
+        // schedule policy
+        if(SchedulePolicy.periodMillis(SchedulePolicy.OFF)!=0
+            ||SchedulePolicy.periodMillis(SchedulePolicy.DAILY)!=24L*3600*1000
+            ||SchedulePolicy.normalize(99)!=SchedulePolicy.OFF){
+            System.out.println("FAIL v13 schedule");fail++;}
+        // accent themes normalize
+        if(AccentThemes.normalize(-1)!=0||AccentThemes.normalize(99)!=0
+            ||AccentThemes.NAMES.length!=AccentThemes.SWATCH.length){
+            System.out.println("FAIL v13 accents");fail++;}
         System.out.println(fail==0?"ALL PASS":"FAILURES="+fail);
     }
 }

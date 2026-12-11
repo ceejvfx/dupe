@@ -32,8 +32,12 @@ final class UiAnim {
     private UiAnim() {
     }
 
+    /** In-app Animations toggle (Settings); default on. */
+    static volatile boolean userEnabled = true;
+
     static boolean on() {
-        return ValueAnimator.areAnimatorsEnabled();
+        return userEnabled
+                && ValueAnimator.areAnimatorsEnabled();
     }
 
     private static int dp(View v, int value) {

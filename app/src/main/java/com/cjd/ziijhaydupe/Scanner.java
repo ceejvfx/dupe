@@ -287,6 +287,172 @@ public final class Scanner {
         return "Picked folder";
     }
 
+
+    /**
+     * Files/folders shared TO Dupe from another app
+     * (gallery, files app). Each URI is resolved to a
+     * FileItem so the shared files are scanned together
+     * with the library and grouped by the same exact
+     * same-name + same-content rule. A shared folder
+     * (document tree / directory) is walked like a picked
+     * folder. Unreadable shares are skipped, never fatal.
+     * Fully offline.
+     */
+    public static List<DupeEngine.FileItem> scanShared(
+            Context ctx, List<Uri> shared,
+            boolean includeHidden, Progress progress) {
+        List<DupeEngine.FileItem> out = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        ContentResolver cr = ctx.getContentResolver();
+        for (Uri uri : shared) {
+            if (cancelled(progress)) break;
+            if (uri == null) continue;
+            try {
+                if (DocumentsContract.isTreeUri(uri)) {
+                    scanSafTree(cr, uri, includeHidden, out,
+                            seen, progress);
+                    continue;
+                }
+                String mime = null;
+                try { mime = cr.getType(uri); }
+                catch (Exception ignored) {}
+                if (DocumentsContract.Document.MIME_TYPE_DIR
+                        .equals(mime)
+                        && DocumentsContract.isDocumentUri(
+                                ctx, uri)) {
+                    String docId = DocumentsContract
+                            .getDocumentId(uri);
+                    String rootName = docName(cr, uri, docId);
+                    walkSharedDir(cr, uri, docId, rootName,
+                            includeHidden, out, seen, progress,
+                            0);
+                    continue;
+                }
+                DupeEngine.FileItem item =
+                        sharedItem(cr, uri, "Shared to Dupe");
+                if (item != null && claim(seen, item)) {
+                    out.add(item);
+                }
+            } catch (Exception ignored) {
+                // One bad share never sinks the scan.
+            }
+            report(progress, "Shared files", out.size());
+        }
+        return out;
+    }
+
+    private static void walkSharedDir(ContentResolver cr,
+            Uri dirUri, String docId, String folder,
+            boolean includeHidden,
+            List<DupeEngine.FileItem> out, Set<String> seen,
+            Progress progress, int depth) {
+        if (depth > 12 || cancelled(progress)) return;
+        Uri children = DocumentsContract
+                .buildChildDocumentsUri(dirUri.getAuthority(),
+                        docId);
+        String[] cols = {
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_SIZE,
+                DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+        };
+        Cursor c = null;
+        try {
+            c = cr.query(children, cols, null, null, null);
+            if (c == null) return;
+            while (c.moveToNext()) {
+                String id = c.getString(0);
+                String name = c.getString(1);
+                String mime = c.getString(2);
+                if (id == null || name == null) continue;
+                if (DocumentsContract.Document.MIME_TYPE_DIR
+                        .equals(mime)) {
+                    if (!includeHidden && name.length() > 1
+                            && name.startsWith(".")) continue;
+                    walkSharedDir(cr, dirUri, id,
+                            folder + "/" + name, includeHidden,
+                            out, seen, progress, depth + 1);
+                } else {
+                    if (!includeHidden && name.length() > 1
+                            && name.startsWith(".")) continue;
+                    Uri docUri = DocumentsContract
+                            .buildDocumentUri(
+                                    dirUri.getAuthority(), id);
+                    long size = c.isNull(3) ? 0 : c.getLong(3);
+                    long mod = c.isNull(4) ? 0 : c.getLong(4);
+                    DupeEngine.FileItem item =
+                            new DupeEngine.FileItem(name,
+                                    docUri.toString(), folder,
+                                    size, mod, true, false,
+                                    safIdentity(id));
+                    if (claim(seen, item)) out.add(item);
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+    }
+
+    /** One shared file URI -> FileItem (name/size/date). */
+    private static DupeEngine.FileItem sharedItem(
+            ContentResolver cr, Uri uri, String folder) {
+        String name = null;
+        long size = 0;
+        long mod = 0;
+        Cursor c = null;
+        try {
+            c = cr.query(uri, null, null, null, null);
+            if (c != null && c.moveToFirst()) {
+                int iName = c.getColumnIndex(
+                        android.provider.OpenableColumns
+                                .DISPLAY_NAME);
+                if (iName < 0) {
+                    iName = c.getColumnIndex(
+                            MediaStore.MediaColumns.DISPLAY_NAME);
+                }
+                if (iName >= 0) name = c.getString(iName);
+                int iSize = c.getColumnIndex(
+                        android.provider.OpenableColumns.SIZE);
+                if (iSize >= 0 && !c.isNull(iSize)) {
+                    size = c.getLong(iSize);
+                }
+                int iMod = c.getColumnIndex(
+                        DocumentsContract.Document
+                                .COLUMN_LAST_MODIFIED);
+                if (iMod >= 0 && !c.isNull(iMod)) {
+                    mod = c.getLong(iMod);
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        if (name == null || name.isEmpty()) {
+            String seg = uri.getLastPathSegment();
+            name = seg == null ? "Shared file" : seg;
+            int slash = name.lastIndexOf('/');
+            if (slash >= 0 && slash < name.length() - 1) {
+                name = name.substring(slash + 1);
+            }
+        }
+        // Identity: the URI itself (dedupeItems adds uri:),
+        // plus a MediaStore row id when the share points at
+        // one, so a shared photo is not counted twice
+        // beside its library copy.
+        String identity = null;
+        String u = uri.toString();
+        if (u.startsWith("content://media/")) {
+            int slash = u.lastIndexOf('/');
+            String tail = slash >= 0
+                    ? u.substring(slash + 1) : "";
+            if (tail.matches("\\d+")) identity = "msid:" + tail;
+        }
+        return new DupeEngine.FileItem(name, u, folder, size,
+                mod, true, false, identity);
+    }
+
     /**
      * Content fingerprint: SHA-256 of the WHOLE file, whatever
      * its size. Sampling the start/end of a large file would
