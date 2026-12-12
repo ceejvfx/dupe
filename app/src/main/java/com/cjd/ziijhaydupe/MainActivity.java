@@ -78,6 +78,8 @@ public class MainActivity extends Activity {
     private MiniMascotView mascot;
     private TextView scanStatus;
     private TextView scanButton;
+    private LinearLayout scanBar;
+    private TextView scanBarButton;
     private LinearLayout folderList;
     private TextView groupsSummary;
     private BaseAdapter groupsAdapter;
@@ -434,6 +436,7 @@ public class MainActivity extends Activity {
                         }
                         if (scanButton != null) {
                             scanButton.setText("Scan for duplicates");
+                            syncScanBar();
                         }
                         if (scanStatus != null) {
                             scanStatus.setText(scanSummaryText());
@@ -479,6 +482,9 @@ public class MainActivity extends Activity {
             scanListener.onScanFinished(false);
         } else if (scanning) {
             if (scanButton != null) scanButton.setText("Stop scan");
+        syncScanBar();
+        syncScanBar();
+            syncScanBar();
             if (scanStatus != null) {
                 scanStatus.setText(ScanState.get().progressText);
             }
@@ -563,6 +569,28 @@ public class MainActivity extends Activity {
         abLp.setMargins(dp(16), 0, dp(16), dp(96));
         root.addView(actionBar, abLp);
 
+        // Sticky Scan bar (Scan tab, above the tab pill):
+        // the primary action is always one tap away, however
+        // far the options below are scrolled.
+        scanBar = new LinearLayout(this);
+        scanBar.setOrientation(LinearLayout.HORIZONTAL);
+        scanBar.setGravity(Gravity.CENTER);
+        scanBar.setBackgroundResource(R.drawable.frost_bg);
+        scanBar.setPadding(dp(14), dp(10), dp(14), dp(10));
+        scanBarButton = pillButton("Scan for duplicates", 0xFFFFFFFF,
+                color(R.attr.appAccent));
+        scanBarButton.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        scanBarButton.setOnClickListener(v -> onScanTapped());
+        scanBar.addView(scanBarButton);
+        FrameLayout.LayoutParams sbLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        sbLp.gravity = Gravity.BOTTOM;
+        sbLp.setMargins(dp(16), 0, dp(16), dp(96));
+        root.addView(scanBar, sbLp);
+
         // Floating frosted pill tab bar.
         tabBar = new LinearLayout(this);
         tabBar.setOrientation(LinearLayout.HORIZONTAL);
@@ -625,13 +653,14 @@ public class MainActivity extends Activity {
             UiAnim.fadeIn(page);
         }
         updateActionBar();
+        syncScanBar();
     }
 
     private ScrollView scrollPage(LinearLayout content) {
         ScrollView sv = new ScrollView(this);
         sv.setFillViewport(true);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(20), dp(28), dp(20), dp(190));
+        content.setPadding(dp(16), dp(16), dp(16), dp(190));
         sv.addView(content, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -675,11 +704,11 @@ public class MainActivity extends Activity {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
         c.setBackgroundResource(R.drawable.card_bg);
-        c.setPadding(dp(18), dp(16), dp(18), dp(16));
+        c.setPadding(dp(14), dp(11), dp(14), dp(11));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = dp(14);
+        lp.topMargin = dp(8);
         c.setLayoutParams(lp);
         return c;
     }
@@ -689,10 +718,54 @@ public class MainActivity extends Activity {
         v.setBackgroundColor(color(R.attr.appLine));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1) / 2));
-        lp.topMargin = dp(10);
-        lp.bottomMargin = dp(10);
+        lp.topMargin = dp(6);
+        lp.bottomMargin = dp(6);
         v.setLayoutParams(lp);
         return v;
+    }
+
+
+    /** Less scrolling (v0.15): tappable heading, secondary
+     *  body starts collapsed. Nothing is removed. */
+    private LinearLayout collapsible(LinearLayout parent,
+            String title, boolean startExpanded) {
+        TextView head = text(title + (startExpanded ? "  \u25be" : "  \u25b8"),
+                17, true, color(R.attr.appInk));
+        head.setPadding(0, dp(16), 0, dp(2));
+        head.setClickable(true);
+        UiAnim.pressable(head);
+        parent.addView(head);
+        LinearLayout bodyBox = new LinearLayout(this);
+        bodyBox.setOrientation(LinearLayout.VERTICAL);
+        bodyBox.setVisibility(startExpanded ? View.VISIBLE : View.GONE);
+        parent.addView(bodyBox);
+        final boolean[] open = {startExpanded};
+        head.setOnClickListener(v -> {
+            Haptics.tick(v);
+            open[0] = !open[0];
+            bodyBox.setVisibility(open[0] ? View.VISIBLE : View.GONE);
+            head.setText(title + (open[0] ? "  \u25be" : "  \u25b8"));
+        });
+        return bodyBox;
+    }
+
+    private void onScanTapped() {
+        if (scanning) {
+            Intent cancel = new Intent(this, ScanService.class);
+            cancel.setAction(ScanService.ACTION_CANCEL);
+            startService(cancel);
+            if (scanStatus != null) scanStatus.setText("Stopping\u2026");
+        } else {
+            startScan();
+        }
+    }
+
+    private void syncScanBar() {
+        if (scanBar == null) return;
+        scanBar.setVisibility(currentTab == 0 ? View.VISIBLE : View.GONE);
+        if (scanBarButton != null) {
+            scanBarButton.setText(scanning ? "Stop scan" : "Scan for duplicates");
+        }
     }
 
     private LinearLayout switchRow(String title, String sub,
@@ -744,60 +817,29 @@ public class MainActivity extends Activity {
                 : hasScanned && !groups.isEmpty()
                 ? MiniMascotView.Mood.DONE : MiniMascotView.Mood.IDLE);
         LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(150));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(72));
         content.addView(mascot, mLp);
 
-        TextView title = text("Dupe by CJVFX", 30, true, color(R.attr.appInk));
+        TextView title = text("Dupe by CJVFX", 26, true, color(R.attr.appInk));
         title.setGravity(Gravity.CENTER);
         content.addView(title);
-        TextView sub = text(
-                "Finds extra copies of the same file \u2014 even "
-                        + "when one is called \u201C1. Example.mp3\u201D "
-                        + "and the other \u201CExample.mp3\u201D.",
-                15, false, color(R.attr.appInkSoft));
+        TextView sub = text("Finds extra copies of the same file. Works offline.",
+                13, false, color(R.attr.appInkSoft));
         sub.setGravity(Gravity.CENTER);
-        sub.setPadding(dp(8), dp(6), dp(8), 0);
+        sub.setPadding(dp(8), dp(4), dp(8), 0);
         content.addView(sub);
-        TextView offline = text(WhatsNew.OFFLINE_LINE, 13, true,
-                color(R.attr.appAccent));
-        offline.setGravity(Gravity.CENTER);
-        offline.setPadding(dp(8), dp(10), dp(8), 0);
-        content.addView(offline);
 
-        // Plain instructions first, then the one main action.
-        // Everything below the button is optional.
-        LinearLayout steps = card();
-        steps.addView(text("How it works", 17, true,
-                color(R.attr.appInk)));
-        steps.addView(text(
-                "1  Tap Scan for duplicates. Nothing is removed "
-                        + "during a scan.\n"
-                        + "2  Review the Duplicates tab. One copy "
-                        + "is always kept.\n"
-                        + "3  Tap Remove only when the marked "
-                        + "copies look right.",
-                14, false, color(R.attr.appInkSoft)));
-        content.addView(steps);
 
         scanButton = pillButton(scanning ? "Stop scan" : "Scan for duplicates",
                 0xFFFFFFFF, color(R.attr.appAccent));
         scanButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
-        scanButton.setPadding(dp(18), dp(15), dp(18), dp(15));
+        scanButton.setPadding(dp(18), dp(12), dp(18), dp(12));
         LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
         sbLp.topMargin = dp(20);
         scanButton.setLayoutParams(sbLp);
-        scanButton.setOnClickListener(v -> {
-            if (scanning) {
-                Intent cancel = new Intent(this, ScanService.class);
-                cancel.setAction(ScanService.ACTION_CANCEL);
-                startService(cancel);
-                scanStatus.setText("Stopping\u2026");
-            } else {
-                startScan();
-            }
-        });
+        scanButton.setOnClickListener(v -> onScanTapped());
         content.addView(scanButton);
 
         scanStatus = text(scanSummaryText(), 14, false,
@@ -806,7 +848,7 @@ public class MainActivity extends Activity {
         scanStatus.setPadding(dp(8), dp(12), dp(8), 0);
         content.addView(scanStatus);
 
-        TextView guideLink = text("How Dupe works", 15, true,
+        TextView guideLink = text("Help", 15, true,
                 color(R.attr.appAccent));
         guideLink.setGravity(Gravity.CENTER);
         guideLink.setPadding(dp(8), dp(12), dp(8), dp(2));
@@ -814,17 +856,7 @@ public class MainActivity extends Activity {
         UiAnim.pressable(guideLink);
         content.addView(guideLink);
 
-        TextView optionsTitle = text("Scan options (optional)",
-                20, true, color(R.attr.appInk));
-        optionsTitle.setPadding(0, dp(22), 0, 0);
-        content.addView(optionsTitle);
-        TextView optionsSub = text(
-                "The defaults suit most phones. Change these "
-                        + "only if you want a wider or narrower "
-                        + "scan.",
-                14, false, color(R.attr.appInkSoft));
-        optionsSub.setPadding(0, dp(4), 0, 0);
-        content.addView(optionsSub);
+        LinearLayout optionsBox = collapsible(content, "Scan options (optional)", false);
 
         LinearLayout optCard = card();
         optCard.addView(text("What to scan", 17, true, color(R.attr.appInk)));
@@ -849,7 +881,7 @@ public class MainActivity extends Activity {
                         + "share part of it without extra access.",
                 prefs.getBoolean("scanWhole", false),
                 v -> prefs.edit().putBoolean("scanWhole", v).apply()));
-        content.addView(optCard);
+        optionsBox.addView(optCard);
 
         LinearLayout folderCard = card();
         folderCard.addView(text("Picked folders", 17, true,
@@ -868,7 +900,7 @@ public class MainActivity extends Activity {
         addFolder.setOnClickListener(v -> pickFolder());
         UiAnim.pressable(addFolder);
         folderCard.addView(addFolder);
-        content.addView(folderCard);
+        optionsBox.addView(folderCard);
 
         batteryCard = card();
         batteryCard.setVisibility(View.GONE);
@@ -905,7 +937,7 @@ public class MainActivity extends Activity {
         UiAnim.pressable(dismissBtn);
         batteryBtns.addView(dismissBtn);
         batteryCard.addView(batteryBtns);
-        content.addView(batteryCard);
+        optionsBox.addView(batteryCard);
         refreshBatteryCard();
 
         return scrollPage(content);
@@ -1124,6 +1156,9 @@ public class MainActivity extends Activity {
         scanning = true;
         if (mascot != null) mascot.setMood(MiniMascotView.Mood.WORKING);
         if (scanButton != null) scanButton.setText("Stop scan");
+        syncScanBar();
+        syncScanBar();
+            syncScanBar();
         if (scanStatus != null) scanStatus.setText("Scanning\u2026");
 
         Intent svc = new Intent(this, ScanService.class);
@@ -1178,6 +1213,7 @@ public class MainActivity extends Activity {
             scanning = false;
             if (scanButton != null) {
                 scanButton.setText("Scan for duplicates");
+                            syncScanBar();
             }
             Toast.makeText(this,
                     "The scan could not start. Try again.",
@@ -1207,7 +1243,7 @@ public class MainActivity extends Activity {
     private View buildGroupsPage() {
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(20), dp(28), dp(20), 0);
+        content.setPadding(dp(16), dp(16), dp(16), 0);
         TextView title = text("Duplicates", 26, true,
                 color(R.attr.appInk));
         content.addView(title);
@@ -1252,12 +1288,6 @@ public class MainActivity extends Activity {
             groupsAdapter = null;
             return content;
         }
-        TextView reviewNote = text(
-                "Review each group: the copy marked Keep stays. "
-                        + "Tap a file to mark or unmark it.",
-                14, false, color(R.attr.appInkSoft));
-        reviewNote.setPadding(0, dp(6), 0, 0);
-        content.addView(reviewNote);
 
         // Filter chips (All / Music / Photos / ...) with counts,
         // plus a sort choice — with thousands of groups, nobody
@@ -1525,34 +1555,8 @@ public class MainActivity extends Activity {
         c.addView(head);
 
         if (g.kind != DupeEngine.Kind.EXACT) {
-            TextView note = text(
-                    g.kind == DupeEngine.Kind.SIMILAR_PHOTO
-                            ? "These photos look alike (burst "
-                            + "shots, resized copies), but "
-                            + "similar is not the same file. "
-                            + "Nothing is marked \u2014 review "
-                            + "them yourself and mark a file "
-                            + "only if you are sure."
-                            : g.kind == DupeEngine.Kind.SAME_NAME
-                            ? "Same name, but the contents are "
-                            + "different files. Nothing is "
-                            + "marked \u2014 mark a file "
-                            + "yourself only if you are sure."
-                            : g.kind
-                                    == DupeEngine.Kind.SAME_CONTENT
-                            ? "Identical contents, but the "
-                            + "names are different \u2014 the "
-                            + "name may be what each file is "
-                            + "for (icon packs, app assets). "
-                            + "Nothing is marked \u2014 mark "
-                            + "a file yourself only if you "
-                            + "are sure."
-                            : "Same name, different file types "
-                            + "and different contents. Nothing "
-                            + "is marked \u2014 different "
-                            + "formats are often kept on "
-                            + "purpose.",
-                    13, false, color(R.attr.appInkSoft));
+            TextView note = text("Nothing marked \u2014 review yourself. See Help.",
+                    12, false, color(R.attr.appInkSoft));
             note.setPadding(0, dp(4), 0, 0);
             c.addView(note);
         }
@@ -1579,7 +1583,7 @@ public class MainActivity extends Activity {
                 cd.setStroke(dp(1), color(R.attr.appLine));
             }
             circle.setBackground(cd);
-            row.addView(circle, new LinearLayout.LayoutParams(dp(28), dp(28)));
+            row.addView(circle, new LinearLayout.LayoutParams(dp(24), dp(24)));
 
             LinearLayout texts = new LinearLayout(this);
             texts.setOrientation(LinearLayout.VERTICAL);
@@ -2461,39 +2465,18 @@ public class MainActivity extends Activity {
     private View buildSettingsPage() {
         LinearLayout content = new LinearLayout(this);
         content.addView(text("Settings", 26, true, color(R.attr.appInk)));
-        TextView settingsSub = text(
-                "Start with Help. Everything else is optional \u2014 "
-                        + "the defaults suit most phones.",
-                14, false, color(R.attr.appInkSoft));
-        settingsSub.setPadding(0, dp(4), 0, 0);
-        content.addView(settingsSub);
+        content.addView(text("Help first. The rest is optional.", 13, false, color(R.attr.appInkSoft)));
 
-        LinearLayout help = card();
-        help.addView(text("Help", 17, true, color(R.attr.appInk)));
-        help.addView(text(
-                "Simple steps, what counts as a duplicate, what "
-                        + "Normal, Shizuku and Root mean, when "
-                        + "removal is permanent, scheduled scans "
-                        + "and working offline.",
-                14, false, color(R.attr.appInkSoft)));
-        TextView readGuide = pillButton("Read the simple guide",
-                0xFFFFFFFF, color(R.attr.appAccent));
-        LinearLayout.LayoutParams rgLp = new LinearLayout.LayoutParams(
+        TextView helpBtn = pillButton("Help", 0xFFFFFFFF,
+                color(R.attr.appAccent));
+        LinearLayout.LayoutParams hbLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);
-        rgLp.topMargin = dp(14);
-        readGuide.setLayoutParams(rgLp);
-        readGuide.setPadding(dp(18), dp(13), dp(18), dp(13));
-        readGuide.setOnClickListener(v -> showGuide(false));
-        help.addView(readGuide);
-        TextView guideAgain = text("See the first-run guide again",
-                15, true, color(R.attr.appAccent));
-        guideAgain.setGravity(Gravity.CENTER);
-        guideAgain.setPadding(dp(8), dp(12), dp(8), dp(2));
-        guideAgain.setOnClickListener(v -> showGuide(true));
-        UiAnim.pressable(guideAgain);
-        help.addView(guideAgain);
-        content.addView(help);
+        hbLp.topMargin = dp(14);
+        helpBtn.setLayoutParams(hbLp);
+        helpBtn.setPadding(dp(18), dp(12), dp(18), dp(12));
+        helpBtn.setOnClickListener(v -> showGuide(false));
+        content.addView(helpBtn);
 
         LinearLayout appearance = card();
         appearance.addView(text("Appearance", 17, true,
@@ -2585,9 +2568,9 @@ public class MainActivity extends Activity {
                             .apply();
                     UiAnim.userEnabled = v;
                 }));
-        content.addView(appearance);
+        collapsible(content, "Appearance", false).addView(appearance);
 
-        content.addView(buildScanModeCard());
+        collapsible(content, "Scan mode", false).addView(buildScanModeCard());
 
         LinearLayout matching = card();
         matching.addView(text("Matching", 17, true, color(R.attr.appInk)));
@@ -2642,7 +2625,7 @@ public class MainActivity extends Activity {
                 v -> prefs.edit()
                         .putBoolean("includeHidden", v)
                         .apply()));
-        content.addView(matching);
+        collapsible(content, "Matching", false).addView(matching);
 
         LinearLayout auto = card();
         auto.addView(text("Scheduled scan", 17, true,
@@ -2756,7 +2739,7 @@ public class MainActivity extends Activity {
             UiAnim.pressable(addTile);
             auto.addView(addTile);
         }
-        content.addView(auto);
+        collapsible(content, "Scheduled scan", false).addView(auto);
 
         LinearLayout keeper = card();
         keeper.addView(text("Keep which copy?", 17, true,
@@ -2828,43 +2811,8 @@ public class MainActivity extends Activity {
                 prefs.getBoolean("renameKeeperClean", true),
                 v -> prefs.edit()
                         .putBoolean("renameKeeperClean", v).apply()));
-        content.addView(keeper);
+        collapsible(content, "Keep which copy?", false).addView(keeper);
 
-        LinearLayout how = card();
-        how.addView(text("How matching works", 17, true,
-                color(R.attr.appInk)));
-        how.addView(text(
-                "Only the same file counts as a duplicate: "
-                        + "identical size, identical contents, "
-                        + "and the same name. Identical contents "
-                        + "under different names (icon packs, "
-                        + "app assets) are not duplicates \u2014 "
-                        + "the name is what each file is for. "
-                        + "Every candidate "
-                        + "file is checked in full, whatever its "
-                        + "size, and checked again right before "
-                        + "removal.\n\n"
-                        + "Two different songs that share a name "
-                        + "(\u201CLet Me Love You.mp3\u201D by "
-                        + "different artists) are different "
-                        + "files and are never marked for "
-                        + "removal. Turn on \u201CShow more "
-                        + "matches\u201D above to review them "
-                        + "yourself. Hidden folders are skipped "
-                        + "unless \u201CInclude hidden "
-                        + "folders\u201D is on.\n\n"
-                        + "Names are cleaned before comparing, so "
-                        + "\u201C1. Example.mp3\u201D, "
-                        + "\u201CExample(1).mp3\u201D and "
-                        + "\u201CExample.mp3\u201D are recognised "
-                        + "as copies of one name when their "
-                        + "contents match. Which copy is "
-                        + "suggested to keep follows the "
-                        + "\u201CKeep which copy?\u201D setting "
-                        + "above, and one copy in every group "
-                        + "always stays.",
-                14, false, color(R.attr.appInkSoft)));
-        content.addView(how);
 
         LinearLayout about = card();
         about.addView(text("About", 17, true, color(R.attr.appInk)));
@@ -2915,23 +2863,23 @@ public class MainActivity extends Activity {
         checkUpdates.setOnClickListener(v -> checkForUpdates());
         UiAnim.pressable(checkUpdates);
         about.addView(checkUpdates);
-        content.addView(about);
+        collapsible(content, "About", false).addView(about);
 
         // Clean-up history lives here now that Clean names has
         // its own tab.
-        TextView histTitle = text("History", 20, true,
+        TextView histTitle = text("History", 17, true,
                 color(R.attr.appInk));
         histTitle.setPadding(0, dp(22), 0, 0);
-        content.addView(histTitle);
+        LinearLayout historyBox = collapsible(content, "History", false);
         LinearLayout total = card();
         total.addView(text("Space freed with Dupe by CJVFX", 14, false,
                 color(R.attr.appInkSoft)));
         total.addView(text(fmtSize(prefs.getLong("lifetimeFreed", 0)),
                 30, true, color(R.attr.appInk)));
-        content.addView(total);
+        historyBox.addView(total);
         historyHost = new LinearLayout(this);
         historyHost.setOrientation(LinearLayout.VERTICAL);
-        content.addView(historyHost);
+        historyBox.addView(historyHost);
         refreshHistory();
         String hist = prefs.getString("history", "");
         if (hist != null && !hist.trim().isEmpty()) {
@@ -2944,7 +2892,7 @@ public class MainActivity extends Activity {
                 showTab(3);
             });
             UiAnim.pressable(clear);
-            content.addView(clear);
+            historyBox.addView(clear);
         }
 
         return scrollPage(content);
@@ -3011,17 +2959,10 @@ public class MainActivity extends Activity {
     private View buildCleanPage() {
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(20), dp(28), dp(20), 0);
+        content.setPadding(dp(16), dp(16), dp(16), 0);
         content.addView(text("Clean names", 26, true,
                 color(R.attr.appInk)));
-        TextView sub = text(
-                "Removes the track number at the start of a name: "
-                        + "\u201C27. You Don\u2019t Know Me.mp3\u201D "
-                        + "becomes \u201CYou Don\u2019t Know Me.mp3\u201D. "
-                        + "The rest of the name is kept exactly.",
-                14, false, color(R.attr.appInkSoft));
-        sub.setPadding(0, dp(4), 0, 0);
-        content.addView(sub);
+        content.addView(text("Removes the number at the start of a name.", 13, false, color(R.attr.appInkSoft)));
 
         if (!hasScanned) {
             LinearLayout c = card();
