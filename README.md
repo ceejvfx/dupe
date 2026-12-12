@@ -1,5 +1,11 @@
 # Dupe by CJVFX
 
+Version 0.15 (versionCode 15). Less scrolling: compact Scan
+tab with sticky Scan bar, collapsed scan options and
+Settings sections, one Help button (full guide inside Help;
+main screens keep only a tiny hint). Safety unchanged: only
+the same file (same name AND same contents) is pre-marked.
+
 Finds copies of the same file — even when one is called
 "1. Example.mp3" and the other "Example.mp3" — and removes the
 extra copies safely. Also batch-cleans track numbers from file
