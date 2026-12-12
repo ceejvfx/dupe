@@ -26,30 +26,23 @@ public final class WhatsNew {
     public static final String TITLE = "What's new in Dupe by CJVFX";
 
     public static final String BODY =
-            "Dupe is easier to use. The Scan tab now leads "
-            + "with plain steps and one big Scan button, "
-            + "options moved below it, and the tabs are "
-            + "called Scan, Duplicates, Clean names and "
-            + "Settings.\n\n"
-            + "\u2022 A short first-run guide explains, in "
-            + "plain words, that only the same file (same "
-            + "name AND same contents) counts as a "
-            + "duplicate, and that similar photos are "
-            + "review-only, never auto-deleted. Read it "
-            + "again any time in Settings, under Help.\n"
-            + "\u2022 Help in Settings covers Normal, "
-            + "Shizuku and Root in plain words, when "
-            + "removal is permanent, scheduled scans and "
-            + "working offline.\n"
-            + "\u2022 Empty screens now say what to do next: "
-            + "no scan yet offers a one-tap scan, and no "
-            + "duplicates found is shown as the good news "
-            + "it is.\n\n"
+            "Less scrolling. The Scan tab is compact with a "
+            + "sticky Scan bar above the tabs, scan options "
+            + "start collapsed, and Settings sections start "
+            + "collapsed behind tappable headings.\n\n"
+            + "\u2022 Help lives behind one Help button on "
+            + "the Scan tab and in Settings \u2014 main "
+            + "screens keep only a tiny hint, no instruction "
+            + "blocks. The full guide is unchanged inside "
+            + "Help.\n"
+            + "\u2022 Duplicates and Clean names keep their "
+            + "fixed action bars (Remove / Rename) while the "
+            + "list scrolls.\n\n"
             + "Works offline \u2014 online just makes it "
             + "better. Safety is unchanged: only the same "
-            + "file is ever pre-marked, similar photos are "
-            + "never marked for you, and one copy always "
-            + "stays.";
+            + "file (same name AND same contents) is ever "
+            + "pre-marked, similar photos are never marked "
+            + "for you, and one copy always stays.";
 
     /**
      * Show once after an update. A fresh install (nothing
