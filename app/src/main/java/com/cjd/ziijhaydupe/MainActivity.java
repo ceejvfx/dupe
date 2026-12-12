@@ -196,7 +196,7 @@ public class MainActivity extends Activity {
     @Override
     public void onBackPressed() {
         if (scanning && currentTab == 0) {
-            new AlertDialog.Builder(this)
+            cardBuilder()
                     .setTitle("Stop the scan?")
                     .setMessage("The scan is still running. "
                             + "Stopping ends this scan early; "
@@ -305,7 +305,7 @@ public class MainActivity extends Activity {
      * Scan tab whenever the user wants it again.
      */
     private void showGuide(boolean firstRun) {
-        AlertDialog dialog = new AlertDialog.Builder(this)
+        AlertDialog dialog = cardBuilder()
                 .setTitle(firstRun ? "Welcome to Dupe by CJVFX"
                         : "How Dupe works")
                 .setMessage(firstRun ? GuideLogic.FIRST_RUN_TEXT
@@ -343,7 +343,7 @@ public class MainActivity extends Activity {
     }
 
     private void showWhatsNew() {
-        new AlertDialog.Builder(this)
+        cardBuilder()
                 .setTitle(WhatsNew.TITLE + " "
                         + UpdateChecker.ownVersionName(this))
                 .setMessage(WhatsNew.BODY)
@@ -352,7 +352,7 @@ public class MainActivity extends Activity {
     }
 
     private void showUpdateDialog(final Catalogue.Entry entry) {
-        new AlertDialog.Builder(this)
+        cardBuilder()
                 .setTitle("Update found \u2014 Dupe by CJVFX "
                         + entry.versionName)
                 .setMessage(entry.whatsNew == null
@@ -736,6 +736,77 @@ public class MainActivity extends Activity {
     };
 
     // ------------------------------------------------------------ widgets
+
+
+    /** Card dialogs (v0.17): every AlertDialog in this
+     *  activity goes through cardBuilder(), so a long body
+     *  (the Help guide above all) can never push the title
+     *  or buttons off-screen — the Hatch Help bug. The body
+     *  sits in a ScrollView capped at 58% of the screen
+     *  height; title and buttons stay pinned outside it.
+     *  Back and a tap outside always dismiss. The removal
+     *  progress sheet is the one deliberate exception (see
+     *  showProgressSheet): Back dismisses it, an outside
+     *  tap does not. */
+    private ScrollView dialogScroll(View content) {
+        ScrollView scroll = new ScrollView(this) {
+            @Override
+            protected void onMeasure(int widthSpec,
+                                     int heightSpec) {
+                int maxH = (int) (getResources()
+                        .getDisplayMetrics().heightPixels
+                        * 0.58f);
+                int mode = MeasureSpec.getMode(heightSpec);
+                if (mode != MeasureSpec.UNSPECIFIED) {
+                    maxH = Math.min(maxH,
+                            MeasureSpec.getSize(heightSpec));
+                }
+                super.onMeasure(widthSpec, MeasureSpec
+                        .makeMeasureSpec(maxH,
+                                MeasureSpec.AT_MOST));
+            }
+        };
+        scroll.setFillViewport(false);
+        scroll.setVerticalScrollBarEnabled(true);
+        scroll.addView(content, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        return scroll;
+    }
+
+    private AlertDialog.Builder cardBuilder() {
+        return new AlertDialog.Builder(this) {
+            @Override
+            public AlertDialog.Builder setMessage(
+                    CharSequence message) {
+                TextView tv = text(message == null ? ""
+                        : message.toString(), 15, false,
+                        color(R.attr.appInkSoft));
+                tv.setPadding(dp(24), dp(8), dp(24), dp(4));
+                return setView(dialogScroll(tv));
+            }
+
+            @Override
+            public AlertDialog.Builder setView(View view) {
+                return super.setView(dialogScroll(view));
+            }
+
+            @Override
+            public AlertDialog create() {
+                AlertDialog d = super.create();
+                d.setCancelable(true);
+                d.setCanceledOnTouchOutside(true);
+                return d;
+            }
+
+            @Override
+            public AlertDialog show() {
+                AlertDialog d = create();
+                d.show();
+                return d;
+            }
+        };
+    }
 
     private TextView text(String s, float sp, boolean bold, int color) {
         TextView t = new TextView(this);
@@ -1423,13 +1494,14 @@ public class MainActivity extends Activity {
     }
 
     private void pickGroupSort() {
-        new AlertDialog.Builder(this)
+        cardBuilder()
                 .setTitle("Sort duplicates")
                 .setItems(GROUP_SORTS, (d, which) -> {
                     prefs.edit().putInt("groupSort", which).apply();
                     updateSortLabel();
                     applyGroupFilter();
                 })
+                .setNegativeButton("Close", null)
                 .show();
     }
 
@@ -1782,7 +1854,7 @@ public class MainActivity extends Activity {
                     + "permanent.");
         }
 
-        new AlertDialog.Builder(this)
+        cardBuilder()
                 .setTitle("Remove extra copies?")
                 .setMessage(msg.toString())
                 .setNegativeButton("Cancel", null)
@@ -1919,29 +1991,35 @@ public class MainActivity extends Activity {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(22), dp(20), dp(22), dp(16));
+        // v0.17: the counts scroll inside a capped area and
+        // Cancel stays pinned under it, always visible and
+        // tappable even on a short screen or large fonts.
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
         progressPhase = text("Removing\u2026", 19, true,
                 color(R.attr.appInk));
-        box.addView(progressPhase);
+        content.addView(progressPhase);
         progressCount = text("", 15, false,
                 color(R.attr.appInkSoft));
         progressCount.setPadding(0, dp(6), 0, 0);
-        box.addView(progressCount);
+        content.addView(progressCount);
         progressFreed = text("", 15, true, color(R.attr.appGood));
         progressFreed.setPadding(0, dp(2), 0, dp(14));
-        box.addView(progressFreed);
+        content.addView(progressFreed);
         progressBar = new ProgressBar(this, null,
                 android.R.attr.progressBarStyleHorizontal);
         progressBar.setMax(1000);
         progressBar.setProgressTintList(
                 android.content.res.ColorStateList.valueOf(
                         color(R.attr.appAccent)));
-        box.addView(progressBar, new LinearLayout.LayoutParams(
+        content.addView(progressBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(8)));
         TextView hint = text("You can switch to other apps \u2014 "
                 + "progress stays in the notification.",
                 13, false, color(R.attr.appInkSoft));
         hint.setPadding(0, dp(12), 0, dp(14));
-        box.addView(hint);
+        content.addView(hint);
+        box.addView(dialogScroll(content));
         progressCancel = pillButton("Cancel", color(R.attr.appError),
                 color(R.attr.appSegTrack));
         progressCancel.setGravity(Gravity.CENTER);
@@ -2533,7 +2611,7 @@ public class MainActivity extends Activity {
                 + "Dupe by CJVFX falls back to a Normal scan and "
                 + "tells you. Deletion in Root mode is "
                 + "permanent \u2014 there is no trash.";
-        new AlertDialog.Builder(this)
+        cardBuilder()
                 .setTitle(title)
                 .setMessage(msg)
                 .setPositiveButton("Got it", null)
@@ -2555,6 +2633,26 @@ public class MainActivity extends Activity {
         helpBtn.setPadding(dp(18), dp(12), dp(18), dp(12));
         helpBtn.setOnClickListener(v -> showGuide(false));
         content.addView(helpBtn);
+
+        TextView reportBtn = pillButton("Report a problem",
+                color(R.attr.appAccent),
+                color(R.attr.appAccentSoft));
+        LinearLayout.LayoutParams rbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        rbLp.topMargin = dp(10);
+        reportBtn.setLayoutParams(rbLp);
+        reportBtn.setPadding(dp(18), dp(12), dp(18), dp(12));
+        reportBtn.setOnClickListener(v -> startActivity(
+                new Intent(this, ReportActivity.class)));
+        content.addView(reportBtn);
+        TextView reportNote = text("Found a bug, or have a "
+                + "suggestion? Write it here and send it by "
+                + "email \u2014 nothing leaves your phone "
+                + "until you press Send in your email app.",
+                13, false, color(R.attr.appInkSoft));
+        reportNote.setPadding(dp(4), dp(8), dp(4), 0);
+        content.addView(reportNote);
 
         LinearLayout appearance = card();
         appearance.addView(text("Appearance", 17, true,
@@ -3330,7 +3428,7 @@ public class MainActivity extends Activity {
                 + "name already exists (likely duplicates)"
                 : "")
                 + ".";
-        new AlertDialog.Builder(this)
+        cardBuilder()
                 .setTitle("Clean these names?")
                 .setMessage(msg)
                 .setNegativeButton("Cancel", null)

@@ -333,7 +333,7 @@ public class TestDupe {
         // what's-new: only after an update, never fresh/same
         if(WhatsNew.shouldShow(0,13)||WhatsNew.shouldShow(13,13)||!WhatsNew.shouldShow(12,13)){
             System.out.println("FAIL v13 whatsnew");fail++;}
-        if(!WhatsNew.OFFLINE_LINE.contains("Works offline")||!WhatsNew.BODY.contains("Back button")||!WhatsNew.BODY.contains("same name AND same contents")){System.out.println("FAIL v16 whatsnew");fail++;}
+        if(!WhatsNew.OFFLINE_LINE.contains("Works offline")||!WhatsNew.BODY.contains("scrolled and closed properly")||!WhatsNew.BODY.contains("same name AND same contents")){System.out.println("FAIL v16 whatsnew");fail++;}
         // schedule policy
         if(SchedulePolicy.periodMillis(SchedulePolicy.OFF)!=0
             ||SchedulePolicy.periodMillis(SchedulePolicy.DAILY)!=24L*3600*1000
@@ -387,9 +387,23 @@ public class TestDupe {
             ||BackNav.isExitPress(9000,10000)
             ||!BackNav.EXIT_HINT.equals("Press Back again to exit")){
             System.out.println("FAIL backnav window");fail++;}
-        if(!WhatsNew.BODY.contains("Back button")
+        if(!WhatsNew.BODY.contains("scrolled and closed properly")
             ||!WhatsNew.BODY.contains("same name AND same contents")){
             System.out.println("FAIL whatsnew back/safety");fail++;}
+        // Report a problem (v0.18)
+        if(!ReportLogic.SUPPORT_EMAIL.equals("carljustinedagohoy@gmail.com")
+            ||ReportLogic.readyToSend("  ")
+            ||!ReportLogic.readyToSend("It froze")
+            ||!ReportLogic.subject("Dupe by CJVFX","0.18",0,"","It froze\nmore")
+                .equals("[Dupe by CJVFX v0.18] Bug report: It froze")){
+            System.out.println("FAIL report subject/email");fail++;}
+        String rb=ReportLogic.body("Dupe by CJVFX",1,"Dark","Please","","",false,"App: x");
+        if(!rb.contains("Suggestion for Dupe by CJVFX")
+            ||rb.contains("Steps to reproduce")||rb.contains("Screenshot:")
+            ||!rb.contains("App: x")){
+            System.out.println("FAIL report body optionals");fail++;}
+        if(!WhatsNew.BODY.contains("Report a problem")){
+            System.out.println("FAIL whatsnew report");fail++;}
         System.out.println(fail==0?"ALL PASS":"FAILURES="+fail);
     }
 }

@@ -1,9 +1,13 @@
 # Dupe by CJVFX
 
-Version 0.16 (versionCode 16). The Back button walks back
-inside the app (tabs return to Scan, a running scan asks
-before stopping, Back twice at Scan exits; Back on the
-removal sheet only hides the sheet, the job continues).
+Version 0.18 (versionCode 18). Report a problem is here:
+Settings opens an in-app feedback form (bug / suggestion /
+question / other) with an optional screenshot you pick, the
+exact app/version and phone lines shown before sending, and
+an offline draft that stays on the phone. Sending hands the
+report to your own email app (addressed to the developer)
+or share sheet to review first; copy is the fallback.
+Nothing is uploaded or sent from inside Dupe.
 Safety unchanged: only the same file (same name AND same
 contents) is pre-marked, and Back never clears marks.
 

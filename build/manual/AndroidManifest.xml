@@ -1,0 +1,147 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.cjd.ziijhaydupe">
+
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
+
+    <!-- Lets the scan see the user's music, photos and videos so
+         duplicate copies can be grouped. No root, no all-files
+         access. On Android 13+ these are the per-media
+         permissions; older versions use the storage permission. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <!-- Only for removing files on Android 8-9, where the system
+         trash/delete request does not exist yet. -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+    <!-- Foreground service so a scan keeps running, with a
+         progress notification, while other apps are used. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission
+        android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Scheduled scan: JobScheduler persisted jobs survive
+         restarts with this. The job only scans and notifies;
+         it never deletes and needs no connection. -->
+    <uses-permission
+        android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission
+        android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+    <!-- Used only by the update check: at most once a day, and
+         only when the phone is online, the app reads the shared
+         CJVFX catalogue to see whether a newer version exists.
+         Nothing is downloaded until the user taps Update now. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Lets the app hand a downloaded update file to the system
+         installer. The user still confirms every install on the
+         installer's own screen. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <application
+        android:name=".DupeApp"
+        android:allowBackup="true"
+        android:hardwareAccelerated="true"
+        android:icon="@mipmap/ic_launcher"
+        android:label="Dupe"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.ZiiJHayDupe.Light">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- Share to Dupe: receive shared files (or a
+                 folder) from the gallery / files app and
+                 scan them together with the library. -->
+            <intent-filter android:label="Scan with Dupe">
+                <action android:name="android.intent.action.SEND" />
+                <action
+                    android:name="android.intent.action.SEND_MULTIPLE" />
+                <category
+                    android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+
+        <!-- Scheduled scan job (daily/weekly, notify only,
+             never deletes, works offline). -->
+        <service
+            android:name=".ScheduledScanJob"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <!-- Quick Settings tile: start a scan from the
+             pull-down panel. -->
+        <service
+            android:name=".ScanTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tab_scan"
+            android:label="Scan duplicates"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action
+                    android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.ACTIVE_TILE"
+                android:value="true" />
+        </service>
+
+        <!-- Shizuku: delivers Shizuku's binder to this app for
+             the optional Shizuku scan mode. The Shizuku app
+             itself is NOT bundled; the user installs it
+             separately and the in-app guide explains how.
+             Normal mode never uses this. -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="com.cjd.ziijhaydupe.shizuku"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+
+        <meta-data
+            android:name="moe.shizuku.client.V3_SUPPORT"
+            android:value="true" />
+
+        <service
+            android:name=".ScanService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- Removal/rename progress: keeps deleting/renaming
+             with a progress notification while other apps are
+             used, instead of running invisibly. -->
+        <service
+            android:name=".RemovalService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- Serves a downloaded update file to the system
+             installer (see UpdateChecker). Not exported; the
+             installer gets a read grant for one file. -->
+        <provider
+            android:name=".ApkProvider"
+            android:authorities="com.cjd.ziijhaydupe.apkprovider"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
+
+        <!-- In-app feedback form (Settings -> Help). It only
+             prepares a report for the user's own email/share
+             app; nothing is sent from inside the app. -->
+        <activity
+            android:name=".ReportActivity"
+            android:exported="false"
+            android:label="Report a problem"
+            android:windowSoftInputMode="adjustResize" />
+    </application>
+</manifest>
