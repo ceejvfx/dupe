@@ -333,7 +333,7 @@ public class TestDupe {
         // what's-new: only after an update, never fresh/same
         if(WhatsNew.shouldShow(0,13)||WhatsNew.shouldShow(13,13)||!WhatsNew.shouldShow(12,13)){
             System.out.println("FAIL v13 whatsnew");fail++;}
-        if(!WhatsNew.OFFLINE_LINE.contains("Works offline")){System.out.println("FAIL v13 offline line");fail++;}
+        if(!WhatsNew.OFFLINE_LINE.contains("Works offline")||!WhatsNew.BODY.contains("Less scrolling")||!WhatsNew.BODY.contains("Help")||!WhatsNew.BODY.contains("same name AND same contents")){System.out.println("FAIL v15 whatsnew");fail++;}
         // schedule policy
         if(SchedulePolicy.periodMillis(SchedulePolicy.OFF)!=0
             ||SchedulePolicy.periodMillis(SchedulePolicy.DAILY)!=24L*3600*1000
@@ -360,9 +360,9 @@ public class TestDupe {
             ||GuideLogic.shouldShowGuide(false,true)){
             System.out.println("FAIL v14 shouldShowGuide");fail++;}
         // what's-new waits for the guide, never stacks dialogs
-        if(GuideLogic.shouldShowWhatsNew(13,14,false)
-            ||!GuideLogic.shouldShowWhatsNew(13,14,true)
-            ||GuideLogic.shouldShowWhatsNew(0,14,true)){
+        if(GuideLogic.shouldShowWhatsNew(14,15,false)
+            ||!GuideLogic.shouldShowWhatsNew(14,15,true)
+            ||GuideLogic.shouldShowWhatsNew(0,15,true)){
             System.out.println("FAIL v14 whatsnew/guide");fail++;}
         // guide + help must state the exact rule and the
         // review-only similar-photo rule in plain words
