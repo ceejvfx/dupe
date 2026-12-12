@@ -1,6 +1,6 @@
 package com.cjd.ziijhaydupe;
 
-/** Plain-language guidance (v0.14): the first-run guide, the
+/** Plain-language guidance (v0.15): the first-run guide, the
  *  Help text in Settings, and which empty state a tab shows.
  *  Pure logic so the choices are desktop-tested. This class
  *  only explains the safety rule; it never marks or removes
