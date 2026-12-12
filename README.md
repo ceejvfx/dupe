@@ -44,6 +44,13 @@ names ("27. You Don't Know Me.mp3" → "You Don't Know Me.mp3").
   scans that only notify (never delete); a Quick Settings
   tile to start a scan; what's-new after updates; crash
   report copy in Settings.
+- Plain-language first-run guide (once, re-openable from
+  Settings > Help) explaining that only the same name AND
+  same contents count, and that similar photos are
+  review-only; Help covers Normal/Shizuku/Root, permanent
+  deletion, scheduled scans and offline use. Scan is the
+  one main action on the Scan tab; empty states offer a
+  one-tap scan, and "no duplicates" is shown as good news.
 - Light / Dark / Automatic, accent colours, haptics and
   animation controls, Inter, C2 miniature mascot.
 

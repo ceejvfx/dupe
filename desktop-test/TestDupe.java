@@ -343,6 +343,42 @@ public class TestDupe {
         if(AccentThemes.normalize(-1)!=0||AccentThemes.normalize(99)!=0
             ||AccentThemes.NAMES.length!=AccentThemes.SWATCH.length){
             System.out.println("FAIL v13 accents");fail++;}
+        // ---- v0.14: friendly guide / help / empty states
+        eq(Friendly.formatBytes(0),"0 B");
+        eq(Friendly.formatBytes(1536),"1.5 KB");
+        eq(Friendly.formatBytes(1048576),"1 MB");
+        eq(Friendly.formatBytes(-5),"0 B");
+        eq(Friendly.formatDuration(7380000),"2h 3m");
+        eq(Friendly.shortName("/sdcard/Music/Example.mp3"),"Example.mp3");
+        if(GuideLogic.emptyState(false,0)!=GuideLogic.NO_SCAN_YET
+            ||GuideLogic.emptyState(false,3)!=GuideLogic.NO_SCAN_YET
+            ||GuideLogic.emptyState(true,0)!=GuideLogic.NOTHING_FOUND
+            ||GuideLogic.emptyState(true,2)!=GuideLogic.HAS_RESULTS){
+            System.out.println("FAIL v14 emptyState");fail++;}
+        if(!GuideLogic.shouldShowGuide(false,false)
+            ||GuideLogic.shouldShowGuide(true,false)
+            ||GuideLogic.shouldShowGuide(false,true)){
+            System.out.println("FAIL v14 shouldShowGuide");fail++;}
+        // what's-new waits for the guide, never stacks dialogs
+        if(GuideLogic.shouldShowWhatsNew(13,14,false)
+            ||!GuideLogic.shouldShowWhatsNew(13,14,true)
+            ||GuideLogic.shouldShowWhatsNew(0,14,true)){
+            System.out.println("FAIL v14 whatsnew/guide");fail++;}
+        // guide + help must state the exact rule and the
+        // review-only similar-photo rule in plain words
+        for(String t:new String[]{GuideLogic.FIRST_RUN_TEXT,GuideLogic.HELP_TEXT}){
+            if(!t.contains("same name AND the same")
+                ||!t.contains("review-only")
+                ||!t.contains("never")
+                ||!t.contains("offline")){
+                System.out.println("FAIL v14 guide text");fail++;}
+        }
+        if(!GuideLogic.HELP_TEXT.contains("Normal")
+            ||!GuideLogic.HELP_TEXT.contains("Shizuku")
+            ||!GuideLogic.HELP_TEXT.contains("Root")
+            ||!GuideLogic.HELP_TEXT.contains("permanent")
+            ||!GuideLogic.HELP_TEXT.contains("Scheduled scan")){
+            System.out.println("FAIL v14 help topics");fail++;}
         System.out.println(fail==0?"ALL PASS":"FAILURES="+fail);
     }
 }

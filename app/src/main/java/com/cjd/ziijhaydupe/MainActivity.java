@@ -47,7 +47,9 @@ import java.util.concurrent.Executors;
  * Dupe by CJVFX: finds files that are copies of each other by
  * name — "1. Example.mp3" and "Example.mp3" are the same song —
  * and removes the extra copies safely. One activity, four tabs
- * (Scan / Groups / Clean / Settings), iOS-style family design.
+ * (Scan / Duplicates / Clean names / Settings), iOS-style
+ * family design. The Scan tab leads with the one main action;
+ * options live below it.
  */
 public class MainActivity extends Activity {
 
@@ -135,7 +137,18 @@ public class MainActivity extends Activity {
         buildShell();
         syncFromState();
         showTab(0);
-        maybeShowWhatsNew();
+        // First-run guide once (dismissible, re-openable from
+        // Settings > Help). A tile/share launch goes straight
+        // to its scan; the guide waits for a normal launch,
+        // and what's-new waits until the guide has been seen
+        // so dialogs never stack.
+        boolean guideSeen = prefs.getBoolean("guideSeen", false);
+        if (GuideLogic.shouldShowGuide(guideSeen,
+                isDirectScanLaunch(getIntent()))) {
+            showGuide(true);
+        } else {
+            maybeShowWhatsNew();
+        }
         handleLaunchIntent(getIntent());
         // Family update pattern: a quiet daily check, then the
         // one-popup-per-version offer.
@@ -218,15 +231,53 @@ public class MainActivity extends Activity {
         return out;
     }
 
-    /** What's new, once after an update (never on install). */
+    /** Tile tap or share: this launch is here to scan now. */
+    private boolean isDirectScanLaunch(Intent intent) {
+        if (intent == null) return false;
+        String action = intent.getAction();
+        return ACTION_QS_SCAN.equals(action)
+                || Intent.ACTION_SEND.equals(action)
+                || Intent.ACTION_SEND_MULTIPLE.equals(action);
+    }
+
+    /**
+     * The simple guide. First run: shown once, any dismissal
+     * counts as seen. Re-opened from Settings > Help or the
+     * Scan tab whenever the user wants it again.
+     */
+    private void showGuide(boolean firstRun) {
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(firstRun ? "Welcome to Dupe by CJVFX"
+                        : "How Dupe works")
+                .setMessage(firstRun ? GuideLogic.FIRST_RUN_TEXT
+                        : GuideLogic.HELP_TEXT)
+                .setPositiveButton("Scan for duplicates",
+                        (d, w) -> {
+                            showTab(0);
+                            if (!scanning) startScan();
+                        })
+                .setNegativeButton(firstRun ? "Not now" : "Got it",
+                        null)
+                .create();
+        if (firstRun) {
+            dialog.setOnDismissListener(d -> prefs.edit()
+                    .putBoolean("guideSeen", true).apply());
+        }
+        dialog.show();
+    }
+
+    /** What's new, once after an update (never on install,
+     *  and never stacked under the first-run guide). */
     private void maybeShowWhatsNew() {
         long current = UpdateChecker.ownVersionCode(this);
         long seen = prefs.getLong("whatsNewSeenCode", 0);
-        if (WhatsNew.shouldShow(seen, current)) {
+        boolean guideSeen = prefs.getBoolean("guideSeen", false);
+        if (GuideLogic.shouldShowWhatsNew(seen, current,
+                guideSeen)) {
             prefs.edit().putLong("whatsNewSeenCode", current)
                     .apply();
             showWhatsNew();
-        } else if (seen == 0) {
+        } else if (seen == 0 && guideSeen) {
             prefs.edit().putLong("whatsNewSeenCode", current)
                     .apply();
         }
@@ -491,7 +542,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // Floating action bar (Groups tab, above the tab pill).
+        // Floating action bar (Duplicates tab, above the tab pill).
         actionBar = new LinearLayout(this);
         actionBar.setOrientation(LinearLayout.HORIZONTAL);
         actionBar.setGravity(Gravity.CENTER);
@@ -517,7 +568,7 @@ public class MainActivity extends Activity {
         tabBar.setOrientation(LinearLayout.HORIZONTAL);
         tabBar.setBackgroundResource(R.drawable.frost_bg);
         tabBar.setPadding(dp(8), dp(8), dp(8), dp(8));
-        String[] names = {"Scan", "Groups", "Clean", "Settings"};
+        String[] names = {"Scan", "Duplicates", "Clean names", "Settings"};
         int[] icons = {R.drawable.ic_tab_scan, R.drawable.ic_tab_groups,
                 R.drawable.ic_tab_clean, R.drawable.ic_tab_settings};
         for (int i = 0; i < 4; i++) {
@@ -674,13 +725,7 @@ public class MainActivity extends Activity {
     }
 
     static String fmtSize(long bytes) {
-        if (bytes < 1024) return bytes + " B";
-        double v = bytes;
-        String[] units = {"KB", "MB", "GB", "TB"};
-        int i = -1;
-        while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
-        return String.format(Locale.US, v >= 100 ? "%.0f %s" : "%.1f %s",
-                v, units[i]);
+        return Friendly.formatBytes(bytes);
     }
 
     static String fmtDate(long millis) {
@@ -699,16 +744,16 @@ public class MainActivity extends Activity {
                 : hasScanned && !groups.isEmpty()
                 ? MiniMascotView.Mood.DONE : MiniMascotView.Mood.IDLE);
         LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(190));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(150));
         content.addView(mascot, mLp);
 
         TextView title = text("Dupe by CJVFX", 30, true, color(R.attr.appInk));
         title.setGravity(Gravity.CENTER);
         content.addView(title);
         TextView sub = text(
-                "Finds copies of the same file — even when one is "
-                        + "called \u201C1. Example.mp3\u201D and the other "
-                        + "\u201CExample.mp3\u201D — and removes the extras.",
+                "Finds extra copies of the same file \u2014 even "
+                        + "when one is called \u201C1. Example.mp3\u201D "
+                        + "and the other \u201CExample.mp3\u201D.",
                 15, false, color(R.attr.appInkSoft));
         sub.setGravity(Gravity.CENTER);
         sub.setPadding(dp(8), dp(6), dp(8), 0);
@@ -718,6 +763,68 @@ public class MainActivity extends Activity {
         offline.setGravity(Gravity.CENTER);
         offline.setPadding(dp(8), dp(10), dp(8), 0);
         content.addView(offline);
+
+        // Plain instructions first, then the one main action.
+        // Everything below the button is optional.
+        LinearLayout steps = card();
+        steps.addView(text("How it works", 17, true,
+                color(R.attr.appInk)));
+        steps.addView(text(
+                "1  Tap Scan for duplicates. Nothing is removed "
+                        + "during a scan.\n"
+                        + "2  Review the Duplicates tab. One copy "
+                        + "is always kept.\n"
+                        + "3  Tap Remove only when the marked "
+                        + "copies look right.",
+                14, false, color(R.attr.appInkSoft)));
+        content.addView(steps);
+
+        scanButton = pillButton(scanning ? "Stop scan" : "Scan for duplicates",
+                0xFFFFFFFF, color(R.attr.appAccent));
+        scanButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
+        scanButton.setPadding(dp(18), dp(15), dp(18), dp(15));
+        LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        sbLp.topMargin = dp(20);
+        scanButton.setLayoutParams(sbLp);
+        scanButton.setOnClickListener(v -> {
+            if (scanning) {
+                Intent cancel = new Intent(this, ScanService.class);
+                cancel.setAction(ScanService.ACTION_CANCEL);
+                startService(cancel);
+                scanStatus.setText("Stopping\u2026");
+            } else {
+                startScan();
+            }
+        });
+        content.addView(scanButton);
+
+        scanStatus = text(scanSummaryText(), 14, false,
+                color(R.attr.appInkSoft));
+        scanStatus.setGravity(Gravity.CENTER);
+        scanStatus.setPadding(dp(8), dp(12), dp(8), 0);
+        content.addView(scanStatus);
+
+        TextView guideLink = text("How Dupe works", 15, true,
+                color(R.attr.appAccent));
+        guideLink.setGravity(Gravity.CENTER);
+        guideLink.setPadding(dp(8), dp(12), dp(8), dp(2));
+        guideLink.setOnClickListener(v -> showGuide(false));
+        UiAnim.pressable(guideLink);
+        content.addView(guideLink);
+
+        TextView optionsTitle = text("Scan options (optional)",
+                20, true, color(R.attr.appInk));
+        optionsTitle.setPadding(0, dp(22), 0, 0);
+        content.addView(optionsTitle);
+        TextView optionsSub = text(
+                "The defaults suit most phones. Change these "
+                        + "only if you want a wider or narrower "
+                        + "scan.",
+                14, false, color(R.attr.appInkSoft));
+        optionsSub.setPadding(0, dp(4), 0, 0);
+        content.addView(optionsSub);
 
         LinearLayout optCard = card();
         optCard.addView(text("What to scan", 17, true, color(R.attr.appInk)));
@@ -748,7 +855,7 @@ public class MainActivity extends Activity {
         folderCard.addView(text("Picked folders", 17, true,
                 color(R.attr.appInk)));
         folderCard.addView(text(
-                "Add any folder to include it in the scan — useful "
+                "Add any folder to include it in the scan \u2014 useful "
                         + "for documents and other file types.",
                 13, false, color(R.attr.appInkSoft)));
         folderList = new LinearLayout(this);
@@ -801,33 +908,6 @@ public class MainActivity extends Activity {
         content.addView(batteryCard);
         refreshBatteryCard();
 
-        scanButton = pillButton(scanning ? "Stop scan" : "Scan for duplicates",
-                0xFFFFFFFF, color(R.attr.appAccent));
-        scanButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
-        scanButton.setPadding(dp(18), dp(15), dp(18), dp(15));
-        LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        sbLp.topMargin = dp(20);
-        scanButton.setLayoutParams(sbLp);
-        scanButton.setOnClickListener(v -> {
-            if (scanning) {
-                Intent cancel = new Intent(this, ScanService.class);
-                cancel.setAction(ScanService.ACTION_CANCEL);
-                startService(cancel);
-                scanStatus.setText("Stopping\u2026");
-            } else {
-                startScan();
-            }
-        });
-        content.addView(scanButton);
-
-        scanStatus = text(scanSummaryText(), 14, false,
-                color(R.attr.appInkSoft));
-        scanStatus.setGravity(Gravity.CENTER);
-        scanStatus.setPadding(dp(8), dp(12), dp(8), 0);
-        content.addView(scanStatus);
-
         return scrollPage(content);
     }
 
@@ -856,15 +936,17 @@ public class MainActivity extends Activity {
 
     private String scanSummaryText() {
         if (!hasScanned) {
-            return "Nothing is removed during a scan. You review "
-                    + "everything first, and one copy always stays.";
+            return "Ready when you are. Nothing is removed "
+                    + "during a scan \u2014 you review everything "
+                    + "first, and one copy always stays.";
         }
         String note = ScanState.get().modeNote;
         String noteSuffix = note == null || note.isEmpty()
                 ? "" : "\n" + note;
         if (groups.isEmpty()) {
-            return "Last scan: " + scanned.size()
-                    + " files checked, no duplicates found."
+            return "Good news \u2014 no duplicates found. "
+                    + "Last scan checked " + scanned.size()
+                    + " files."
                     + noteSuffix;
         }
         long bytes = 0;
@@ -876,7 +958,7 @@ public class MainActivity extends Activity {
         return "Last scan: " + scanned.size() + " files, "
                 + groups.size() + " duplicate groups, " + marked
                 + " extra copies (" + fmtSize(bytes)
-                + "). Open the Groups tab to review."
+                + "). Open the Duplicates tab to review."
                 + noteSuffix;
     }
 
@@ -913,7 +995,7 @@ public class MainActivity extends Activity {
             TextView label = text(name, 15, false, color(R.attr.appInk));
             row.addView(label, new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            TextView remove = text("Remove", 14, true,
+            TextView remove = text("Remove folder", 14, true,
                     color(R.attr.appError));
             remove.setOnClickListener(v -> {
                 List<Uri> cur = safTrees();
@@ -1103,38 +1185,79 @@ public class MainActivity extends Activity {
         }
     }
 
-    // ------------------------------------------------------------ Groups tab
+    /** One-tap way out of an empty state: go to Scan and start. */
+    private TextView scanCtaButton(String label) {
+        TextView b = pillButton(label, 0xFFFFFFFF,
+                color(R.attr.appAccent));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(14);
+        b.setLayoutParams(lp);
+        b.setPadding(dp(18), dp(13), dp(18), dp(13));
+        b.setOnClickListener(v -> {
+            showTab(0);
+            if (!scanning) startScan();
+        });
+        return b;
+    }
+
+    // ------------------------------------------------------------ Duplicates tab
 
     private View buildGroupsPage() {
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setPadding(dp(20), dp(28), dp(20), 0);
-        TextView title = text("Duplicate groups", 26, true,
+        TextView title = text("Duplicates", 26, true,
                 color(R.attr.appInk));
         content.addView(title);
         groupsSummary = text("", 14, false, color(R.attr.appInkSoft));
         groupsSummary.setPadding(0, dp(4), 0, 0);
         content.addView(groupsSummary);
 
-        if (!hasScanned || groups.isEmpty()) {
+        int empty = GuideLogic.emptyState(hasScanned,
+                groups.size());
+        if (empty != GuideLogic.HAS_RESULTS) {
+            boolean noScan = empty == GuideLogic.NO_SCAN_YET;
             LinearLayout c = card();
-            c.addView(text(!hasScanned ? "No scan yet"
-                            : "No duplicates found",
+            c.addView(text(noScan ? "No scan yet"
+                            : "Good news \u2014 no duplicates",
                     17, true, color(R.attr.appInk)));
-            c.addView(text(!hasScanned
-                            ? "Run a scan first \u2014 duplicate groups "
-                            + "will appear here for your review."
+            c.addView(text(noScan
+                            ? "Tap Scan for duplicates and any "
+                            + "extra copies will appear here "
+                            + "for your review. Nothing is "
+                            + "removed during a scan."
                             : "Checked " + scanned.size()
-                            + " files. No identical copies "
-                            + "were found. Same-name files "
-                            + "with different contents are "
-                            + "hidden unless \u201CShow more "
+                            + " files and found no identical "
+                            + "copies. Your storage is already "
+                            + "tidy. Same-name files with "
+                            + "different contents stay hidden "
+                            + "unless \u201CShow more "
                             + "matches\u201D is on in Settings.",
                     14, false, color(R.attr.appInkSoft)));
+            c.addView(scanCtaButton(noScan
+                    ? "Scan for duplicates" : "Scan again"));
+            if (!noScan) {
+                TextView cleanLink = text(
+                        "Clean names instead", 15, true,
+                        color(R.attr.appAccent));
+                cleanLink.setGravity(Gravity.CENTER);
+                cleanLink.setPadding(dp(8), dp(12), dp(8), dp(2));
+                cleanLink.setOnClickListener(v -> showTab(2));
+                UiAnim.pressable(cleanLink);
+                c.addView(cleanLink);
+            }
             content.addView(c);
             groupsAdapter = null;
             return content;
         }
+        TextView reviewNote = text(
+                "Review each group: the copy marked Keep stays. "
+                        + "Tap a file to mark or unmark it.",
+                14, false, color(R.attr.appInkSoft));
+        reviewNote.setPadding(0, dp(6), 0, 0);
+        content.addView(reviewNote);
 
         // Filter chips (All / Music / Photos / ...) with counts,
         // plus a sort choice — with thousands of groups, nobody
@@ -1212,7 +1335,7 @@ public class MainActivity extends Activity {
 
     private void pickGroupSort() {
         new AlertDialog.Builder(this)
-                .setTitle("Sort groups")
+                .setTitle("Sort duplicates")
                 .setItems(GROUP_SORTS, (d, which) -> {
                     prefs.edit().putInt("groupSort", which).apply();
                     updateSortLabel();
@@ -1348,12 +1471,11 @@ public class MainActivity extends Activity {
         }
         String shownNote = shownGroups.size() != groups.size()
                 ? "Showing " + shownGroups.size() + " of "
-                + groups.size() + " groups \u00B7 "
-                : groups.size() + " groups \u00B7 ";
+                + groups.size() + " duplicate groups \u00B7 "
+                : groups.size() + " duplicate groups \u00B7 ";
         groupsSummary.setText(shownNote
                 + marked + " extra copies marked \u00B7 "
                 + fmtSize(bytes) + " to free. "
-                + "Tap a file to mark or unmark it. "
                 + "One copy in every group always stays.");
     }
 
@@ -1520,8 +1642,9 @@ public class MainActivity extends Activity {
         boolean show = currentTab == 1 && marked > 0;
         actionBar.setVisibility(show ? View.VISIBLE : View.GONE);
         if (show) {
-            actionText.setText(marked + (marked == 1 ? " file" : " files")
-                    + " \u00B7 " + fmtSize(bytes));
+            actionText.setText(marked
+                    + (marked == 1 ? " extra copy" : " extra copies")
+                    + " marked \u00B7 " + fmtSize(bytes));
         }
         if (removeButton != null) {
             boolean busy = RemovalState.get().running;
@@ -2338,6 +2461,39 @@ public class MainActivity extends Activity {
     private View buildSettingsPage() {
         LinearLayout content = new LinearLayout(this);
         content.addView(text("Settings", 26, true, color(R.attr.appInk)));
+        TextView settingsSub = text(
+                "Start with Help. Everything else is optional \u2014 "
+                        + "the defaults suit most phones.",
+                14, false, color(R.attr.appInkSoft));
+        settingsSub.setPadding(0, dp(4), 0, 0);
+        content.addView(settingsSub);
+
+        LinearLayout help = card();
+        help.addView(text("Help", 17, true, color(R.attr.appInk)));
+        help.addView(text(
+                "Simple steps, what counts as a duplicate, what "
+                        + "Normal, Shizuku and Root mean, when "
+                        + "removal is permanent, scheduled scans "
+                        + "and working offline.",
+                14, false, color(R.attr.appInkSoft)));
+        TextView readGuide = pillButton("Read the simple guide",
+                0xFFFFFFFF, color(R.attr.appAccent));
+        LinearLayout.LayoutParams rgLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        rgLp.topMargin = dp(14);
+        readGuide.setLayoutParams(rgLp);
+        readGuide.setPadding(dp(18), dp(13), dp(18), dp(13));
+        readGuide.setOnClickListener(v -> showGuide(false));
+        help.addView(readGuide);
+        TextView guideAgain = text("See the first-run guide again",
+                15, true, color(R.attr.appAccent));
+        guideAgain.setGravity(Gravity.CENTER);
+        guideAgain.setPadding(dp(8), dp(12), dp(8), dp(2));
+        guideAgain.setOnClickListener(v -> showGuide(true));
+        UiAnim.pressable(guideAgain);
+        help.addView(guideAgain);
+        content.addView(help);
 
         LinearLayout appearance = card();
         appearance.addView(text("Appearance", 17, true,
@@ -2870,9 +3026,11 @@ public class MainActivity extends Activity {
         if (!hasScanned) {
             LinearLayout c = card();
             c.addView(text("No scan yet", 17, true, color(R.attr.appInk)));
-            c.addView(text("Run a scan first \u2014 files with numbers "
-                    + "at the start of their names will be listed "
-                    + "here.", 14, false, color(R.attr.appInkSoft)));
+            c.addView(text("Tap Scan for duplicates first \u2014 "
+                    + "files with numbers at the start of their "
+                    + "names will be listed here for your review.",
+                    14, false, color(R.attr.appInkSoft)));
+            c.addView(scanCtaButton("Scan for duplicates"));
             content.addView(c);
             cleanAdapter = null;
             return content;
@@ -2881,10 +3039,12 @@ public class MainActivity extends Activity {
         List<CleanCandidate> all = cleanCandidatesCached();
         if (all.isEmpty()) {
             LinearLayout c = card();
-            c.addView(text("All names are clean", 17, true,
-                    color(R.attr.appInk)));
+            c.addView(text("Good news \u2014 all names are clean",
+                    17, true, color(R.attr.appInk)));
             c.addView(text("No scanned file starts with a track "
-                    + "number.", 14, false, color(R.attr.appInkSoft)));
+                    + "number, so there is nothing to rename.",
+                    14, false, color(R.attr.appInkSoft)));
+            c.addView(scanCtaButton("Scan again"));
             content.addView(c);
             cleanAdapter = null;
             return content;
@@ -3102,7 +3262,7 @@ public class MainActivity extends Activity {
                     12, true, color(R.attr.appWarnInk));
             warn.setPadding(0, dp(3), 0, 0);
             texts.addView(warn);
-            TextView open = text("Open duplicate groups", 13, true,
+            TextView open = text("Open Duplicates", 13, true,
                     color(R.attr.appAccent));
             open.setPadding(0, dp(4), 0, dp(2));
             open.setOnClickListener(v -> showTab(1));
