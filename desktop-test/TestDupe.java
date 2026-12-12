@@ -333,7 +333,7 @@ public class TestDupe {
         // what's-new: only after an update, never fresh/same
         if(WhatsNew.shouldShow(0,13)||WhatsNew.shouldShow(13,13)||!WhatsNew.shouldShow(12,13)){
             System.out.println("FAIL v13 whatsnew");fail++;}
-        if(!WhatsNew.OFFLINE_LINE.contains("Works offline")||!WhatsNew.BODY.contains("Less scrolling")||!WhatsNew.BODY.contains("Help")||!WhatsNew.BODY.contains("same name AND same contents")){System.out.println("FAIL v15 whatsnew");fail++;}
+        if(!WhatsNew.OFFLINE_LINE.contains("Works offline")||!WhatsNew.BODY.contains("Back button")||!WhatsNew.BODY.contains("same name AND same contents")){System.out.println("FAIL v16 whatsnew");fail++;}
         // schedule policy
         if(SchedulePolicy.periodMillis(SchedulePolicy.OFF)!=0
             ||SchedulePolicy.periodMillis(SchedulePolicy.DAILY)!=24L*3600*1000
@@ -379,6 +379,17 @@ public class TestDupe {
             ||!GuideLogic.HELP_TEXT.contains("permanent")
             ||!GuideLogic.HELP_TEXT.contains("Scheduled scan")){
             System.out.println("FAIL v14 help topics");fail++;}
+        // BackNav (v0.16): double-back-to-exit window
+        if(BackNav.isExitPress(10000,0)
+            ||!BackNav.isExitPress(10000,9000)
+            ||!BackNav.isExitPress(10000,8000)
+            ||BackNav.isExitPress(10001,8000)
+            ||BackNav.isExitPress(9000,10000)
+            ||!BackNav.EXIT_HINT.equals("Press Back again to exit")){
+            System.out.println("FAIL backnav window");fail++;}
+        if(!WhatsNew.BODY.contains("Back button")
+            ||!WhatsNew.BODY.contains("same name AND same contents")){
+            System.out.println("FAIL whatsnew back/safety");fail++;}
         System.out.println(fail==0?"ALL PASS":"FAILURES="+fail);
     }
 }

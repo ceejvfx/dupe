@@ -15,5 +15,6 @@ javac -encoding UTF-8 -d "$OUT" \
   "$SRC/PhotoSimilarity.java" "$SRC/WhatsNew.java" \
   "$SRC/SchedulePolicy.java" "$SRC/AccentThemes.java" \
   "$SRC/Friendly.java" "$SRC/GuideLogic.java" \
+  "$SRC/BackNav.java" \
   desktop-test/TestDupe.java
 java -cp "$OUT" TestDupe

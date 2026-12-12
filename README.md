@@ -1,10 +1,11 @@
 # Dupe by CJVFX
 
-Version 0.15 (versionCode 15). Less scrolling: compact Scan
-tab with sticky Scan bar, collapsed scan options and
-Settings sections, one Help button (full guide inside Help;
-main screens keep only a tiny hint). Safety unchanged: only
-the same file (same name AND same contents) is pre-marked.
+Version 0.16 (versionCode 16). The Back button walks back
+inside the app (tabs return to Scan, a running scan asks
+before stopping, Back twice at Scan exits; Back on the
+removal sheet only hides the sheet, the job continues).
+Safety unchanged: only the same file (same name AND same
+contents) is pre-marked, and Back never clears marks.
 
 Finds copies of the same file — even when one is called
 "1. Example.mp3" and the other "Example.mp3" — and removes the

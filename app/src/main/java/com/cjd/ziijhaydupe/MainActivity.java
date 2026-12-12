@@ -126,6 +126,15 @@ public class MainActivity extends Activity {
     private ProgressBar progressBar;
     private TextView progressCancel;
     private long lastSheetUpdateAt;
+    /** The user pressed Back on the removal/rename sheet:
+     *  the sheet stays down (the job keeps going under
+     *  its notification) until the job ends or a new one
+     *  starts. Explicit showProgressSheet calls clear it. */
+    private boolean progressSheetDismissed;
+    /** When Back was last pressed at the root (Scan tab,
+     *  nothing running): a second press inside BackNav's
+     *  window exits; one press only shows the hint. */
+    private long lastRootBackMs;
 
     // ------------------------------------------------------------ setup
 
@@ -168,6 +177,54 @@ public class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         handleLaunchIntent(intent);
+    }
+
+    /**
+     * Back walks back inside the app first (v0.16): on
+     * the Scan tab a running scan asks before stopping
+     * (never a silent stop, never an exit under it); a
+     * Clean-names folder filter clears; Duplicates /
+     * Clean names / Settings return to Scan. Only at
+     * the root does Back exit, and only on a second
+     * press inside BackNav's window. Dialogs dismiss
+     * themselves (the system routes Back to them before
+     * here), including the removal sheet — dismissing
+     * it never cancels the job. Marked copies are
+     * standing review state, not a mode: Back never
+     * clears them.
+     */
+    @Override
+    public void onBackPressed() {
+        if (scanning && currentTab == 0) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Stop the scan?")
+                    .setMessage("The scan is still running. "
+                            + "Stopping ends this scan early; "
+                            + "scanning itself never removes "
+                            + "anything.")
+                    .setNegativeButton("Keep scanning", null)
+                    .setPositiveButton("Stop scan",
+                            (d, w) -> onScanTapped())
+                    .show();
+            return;
+        }
+        if (currentTab == 2 && cleanFolderFilter != null) {
+            cleanFolderFilter = null;
+            showTab(2);
+            return;
+        }
+        if (currentTab != 0) {
+            showTab(0);
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (BackNav.isExitPress(now, lastRootBackMs)) {
+            super.onBackPressed();
+            return;
+        }
+        lastRootBackMs = now;
+        Toast.makeText(this, BackNav.EXIT_HINT,
+                Toast.LENGTH_SHORT).show();
     }
 
     /**
@@ -628,6 +685,8 @@ public class MainActivity extends Activity {
     }
 
     private void showTab(int idx) {
+        // Moving anywhere disarms a pending root exit.
+        lastRootBackMs = 0;
         int previousTab = currentTab;
         currentTab = idx;
         for (int i = 0; i < 4; i++) {
@@ -1853,6 +1912,7 @@ public class MainActivity extends Activity {
     // -------------------------------------------------- progress sheet
 
     private void showProgressSheet() {
+        progressSheetDismissed = false;
         if (progressDialog != null && progressDialog.isShowing()) {
             return;
         }
@@ -1897,8 +1957,22 @@ public class MainActivity extends Activity {
         box.addView(progressCancel);
         progressDialog = new AlertDialog.Builder(this)
                 .setView(box)
-                .setCancelable(false)
+                // Back dismisses the sheet (v0.16) — the
+                // job itself keeps going in the service,
+                // progress in the notification, exactly as
+                // the hint line says. Touching outside does
+                // not dismiss: that is too easy to do by
+                // accident while reading the counts.
+                .setCancelable(true)
+                .setOnCancelListener(d -> {
+                    progressSheetDismissed = true;
+                    Toast.makeText(this,
+                            "Still working \u2014 progress "
+                                    + "stays in the notification.",
+                            Toast.LENGTH_SHORT).show();
+                })
                 .create();
+        progressDialog.setCanceledOnTouchOutside(false);
         progressDialog.show();
     }
 
@@ -1911,9 +1985,12 @@ public class MainActivity extends Activity {
             return;
         }
         lastSheetUpdateAt = now;
-        if (progressDialog == null || !progressDialog.isShowing()) {
+        if (!progressSheetDismissed
+                && (progressDialog == null
+                        || !progressDialog.isShowing())) {
             showProgressSheet();
         }
+        if (progressSheetDismissed) return;
         if (progressPhase == null) return;
         progressPhase.setText(state.phase);
         boolean renaming = state.stage == RemovalState.Stage.RENAMING
@@ -1946,6 +2023,7 @@ public class MainActivity extends Activity {
     }
 
     private void dismissProgressSheet() {
+        progressSheetDismissed = false;
         if (progressDialog != null) {
             try {
                 progressDialog.dismiss();

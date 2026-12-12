@@ -34,7 +34,7 @@ echo "## aapt2 compile + link"
 "$BT/aapt2" link -o "$M/base.apk" -I "$AJAR" \
     --manifest "$M/AndroidManifest.xml" \
     --min-sdk-version 26 --target-sdk-version 34 \
-    --version-code 15 --version-name 0.15 \
+    --version-code 16 --version-name 0.16 \
     --java "$M/gen" "$M/res.zip"
 
 echo "## javac"
